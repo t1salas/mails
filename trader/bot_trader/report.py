@@ -66,7 +66,7 @@ def status_text(bot: Bot) -> str:
     out.append(f"Posiciones del bot ({len(account.positions)}):")
     for p in account.positions:
         stop = f"{p.stop:,.2f}" if p.stop is not None else "-"
-        exits = f"stop móvil {stop}" if p.trailing else f"stop {stop}  objetivo {p.target if p.target is not None else '-'}"
+        exits = f"stop móvil {stop}" if p.trailing else (f"stop {stop}  objetivo {p.target:,.2f}" if p.target else f"stop {stop}")
         out.append(
             f"  {p.symbol:<8} {'compra' if p.is_buy else 'corto':<6} {p.amount:>10,.2f} USD  P&L {p.pnl:+,.2f}  "
             f"{exits}  desde {p.opened_at:%Y-%m-%d}"
@@ -115,7 +115,8 @@ def cycle_report(r: CycleResult, detailed: bool = True) -> str:
         out.append("Posiciones abiertas:")
         for p in r.positions:
             side = "compra" if p.is_buy else "corto"
-            exit_text = f"stop móvil {_money(p.stop)}" if p.trailing else f"stop {_money(p.stop)}  objetivo {_money(p.target)}"
+            exit_text = (f"stop móvil {_money(p.stop)}" if p.trailing
+                         else f"stop {_money(p.stop)}" + (f"  objetivo {_money(p.target)}" if p.target else ""))
             out.append(
                 f"  {p.symbol:<8} {side:<6} invertido {_money(p.amount)}  entrada {p.entry_price:,.4f}  "
                 f"actual {_money(p.current_price)}  P&L {p.pnl:+,.2f}  {exit_text}"

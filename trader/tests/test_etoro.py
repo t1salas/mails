@@ -293,3 +293,16 @@ def test_old_pending_order_expires_without_position(fake, tmp_path):
     EtoroBroker(journal, client(fake)).account({})
     assert journal.pending_open_orders() == []
     assert journal.recent_orders(1)[0]["estado"] == "vencida"
+
+
+def test_account_takes_real_amount_from_portfolio(fake, tmp_path):
+    from bot_trader.models import Position
+
+    journal = Journal(tmp_path / "b.db", "demo")
+    journal.add_position(Position("777", "XLE", True, 1.0, 0.0, 0.0, 51.74, 0.0, START, instrument_id=3008))
+    fake.positions = [{"positionID": 777, "instrumentID": 3008, "isBuy": True, "amount": 7330.0, "units": 112.9,
+                       "openRate": 64.92, "stopLossRate": 51.74, "unrealizedPnL": {"pnL": -469.0}}]
+    p = EtoroBroker(journal, client(fake)).account({}).positions[0]
+    assert p.amount == 7330.0 and p.units == 112.9 and p.entry_price == 64.92 and p.target is None
+    saved = journal.open_positions()[0]
+    assert saved.amount == 7330.0 and saved.entry_price == 64.92

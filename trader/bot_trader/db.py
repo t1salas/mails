@@ -329,6 +329,15 @@ class Journal:
             return None
         return row["stop_inicial"] if row["stop_inicial"] is not None else row["stop"]
 
+    def update_size(self, position_id: str, amount: float, units: float, entry_price: float | None = None) -> None:
+        """Corrige monto, unidades y precio de entrada con lo que dice el broker."""
+        with self.tx() as c:
+            c.execute(
+                "UPDATE posiciones SET monto=?, unidades=?, precio_entrada=COALESCE(?, precio_entrada) "
+                "WHERE id=? AND cuenta=?",
+                (amount, units, entry_price, position_id, self.account),
+            )
+
     def update_stop(self, position_id: str, stop: float) -> None:
         with self.tx() as c:
             c.execute("UPDATE posiciones SET stop=? WHERE id=? AND cuenta=?", (stop, position_id, self.account))

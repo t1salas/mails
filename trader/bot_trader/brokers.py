@@ -248,6 +248,17 @@ class EtoroBroker(Broker):
                 continue
             pnl_info = ci_get(raw, "unrealizedPnL", default={}) or {}
             p.pnl = float(ci_get(pnl_info, "pnL", "pnl", default=0) or 0)
+            # La cartera de eToro manda: monto, unidades y precio de entrada reales.
+            live_amount = float(ci_get(raw, "amount", default=0) or 0)
+            live_units = float(ci_get(raw, "units", default=0) or 0)
+            live_rate = float(ci_get(raw, "openRate", default=0) or 0)
+            if live_amount > 0 and (abs(live_amount - p.amount) > 0.01 or (live_units and abs(live_units - p.units) > 1e-9)):
+                p.amount = live_amount
+                p.units = live_units or p.units
+                p.entry_price = live_rate or p.entry_price
+                self.journal.update_size(p.id, p.amount, p.units, live_rate or None)
+            if p.target is not None and p.target <= 0:
+                p.target = None  # eToro informa 0 cuando no hay objetivo
             live_stop = ci_get(raw, "stopLossRate")
             if live_stop and not ci_get(raw, "isNoStopLoss", default=False) and live_stop != p.stop:
                 p.stop = float(live_stop)  # con stop móvil, eToro lo va moviendo
@@ -360,7 +371,9 @@ class EtoroBroker(Broker):
             is_buy = side == "long" if side in ("long", "short") else transaction in ("buy", "buytocover")
             price = float(ci_get(opening, "avgPrice", default=0) or 0)
             units = ci_get(opening, "units") or ci_get(ex, "remainingUnits") or 0
-            amount = float(ci_get(ex, "investedAmountCurrency", default=0) or ci_get(info, "requestedAmount", default=0) or 0)
+            # investedAmountCurrency puede venir en otra moneda o en 0/1: se prefiere lo pedido en USD.
+            # De todos modos, el monto se corrige con la cartera de eToro en cada ronda.
+            amount = float(ci_get(info, "requestedAmount", default=0) or ci_get(ex, "investedAmountCurrency", default=0) or 0)
             position = Position(
                 id=str(ci_get(ex, "positionId", "positionID")),
                 symbol=symbol,
@@ -371,7 +384,7 @@ class EtoroBroker(Broker):
                 leverage=int(ci_get(asset, "leverage", default=1) or 1),
                 entry_price=price,
                 stop=ci_get(ex, "stopLossRate") if stop is None else stop,
-                target=ci_get(ex, "takeProfitRate") if target is None else target,
+                target=(ci_get(ex, "takeProfitRate") or None) if target is None else target,
                 opened_at=now_utc(),
                 trailing=trailing,
             )
