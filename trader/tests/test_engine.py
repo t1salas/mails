@@ -364,3 +364,23 @@ def test_close_signal_closes_every_duplicate(settings, data):
     r = bot.run_cycle()
     assert sorted(e.position.id for e in r.exits) == ["d0", "d1", "d2"]
     assert not [p for p in bot.journal.open_positions() if p.symbol == "DOWN"]
+
+
+
+def test_all_in_tops_up_a_small_position(settings, data):
+    from bot_trader.models import Position
+
+    settings.mode = "autonomo"
+    settings.strategy.kind, settings.strategy.core_allocation = "nucleo", "tendencia"
+    settings.risk.max_total_exposure, settings.risk.max_asset_exposure = 1.0, 0.40
+    bot = make_bot(settings, data)
+    price = data["UP"][-1].close
+    bot.journal.add_position(Position("old", "UP", True, 500, 500 / price, price, price * 0.8, None, now_utc()))
+    bot.journal.set("efectivo", "9500")
+    r = bot.run_cycle()  # UP es el único en tendencia: le toca hasta el 40 % del capital
+    tops = [a for a in r.actions if a.kind == "ejecutada"]
+    assert [a.symbol for a in tops] == ["UP"] and "completa la posición" in tops[0].detail
+    total = sum(p.amount for p in bot.journal.open_positions() if p.symbol == "UP")
+    assert total == pytest.approx(10_000 * 0.40, rel=0.02)
+    r2 = bot.run_cycle()  # ya está en su peso (y es la misma vela): no vuelve a comprar
+    assert not [a for a in r2.actions if a.kind == "ejecutada"]

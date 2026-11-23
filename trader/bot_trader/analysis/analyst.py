@@ -221,16 +221,26 @@ class Analyst:
         Los pesos suman `max_exposicion_total` entre todos los activos de la lista (estén o no
         en tendencia), así que fuera de tendencia la diferencia se queda en efectivo.
         """
+        all_in = self.s.strategy.core_allocation == "tendencia"
         inv = {}
         for sym in self.feats:
             k = bisect_right(self.dates[sym], d) - 1
             vol = self.annual_vol(sym, k) if k >= 0 else None
-            if vol:
-                inv[sym] = 1 / vol
+            if not vol:
+                continue
+            if all_in and sym != symbol and not self.in_trend(sym, k):
+                continue  # "all in": solo cuentan los que están en tendencia
+            inv[sym] = 1 / vol
         if symbol not in inv:
             return None
         total = sum(inv.values())
         return self.s.risk.max_total_exposure * inv[symbol] / total
+
+    def in_trend(self, symbol: str, t: int) -> bool:
+        """Sobre su media lenta, con el mismo margen con que el núcleo decide vender."""
+        f = self.feats[symbol]
+        sma = f.sma_slow[t]
+        return sma is not None and f.close[t] > sma * (1 - self.s.strategy.core_exit_margin)
 
     def annual_vol(self, symbol: str, t: int) -> float | None:
         v = self.feats[symbol].vol[t]

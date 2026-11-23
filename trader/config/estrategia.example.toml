@@ -70,6 +70,9 @@ enfriamiento_horas = 24          # no reentrar a un activo hasta pasadas estas h
 tipo = "agente"
 margen_salida_nucleo = 0.02      # núcleo: sale si cierra 2 % bajo la media (evita entrar y salir por ruido)
 stop_nucleo = 0.20               # núcleo: stop de protección fijo a 20 % bajo la entrada
+reparto_nucleo = "lista"         # núcleo: "lista" = reparte entre toda la lista (lo que no está en tendencia
+                                 # queda en efectivo) | "tendencia" = all in: todo entre los que están en tendencia,
+                                 # completando las posiciones que quedan chicas (más concentrado y más riesgo)
 estilo_salida = "seguimiento"    # seguimiento = stop móvil que deja correr ganancias | objetivo = stop y objetivo fijos
 stop_atr = 3.0                   # distancia del stop: 3 veces el movimiento diario típico (ATR)
 objetivo_atr = 6.0               # solo con estilo_salida = "objetivo"

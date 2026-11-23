@@ -123,7 +123,8 @@ def test_compare_aggressive_same_period_and_no_refuges():
     s = Settings(assets=[Asset(k) for k in data])
     results = compare_aggressive(s, data)
     labels = [label for label, _ in results]
-    assert labels[0] == "núcleo actual (80 %)" and len(results) == 6
+    assert labels[0] == "núcleo actual (80 %)" and len(results) == 7
+    assert "all in: 100 % entre los que están en tendencia" in labels
     assert "núcleo 100 % sin GLD, TLT" in labels
     starts = {r.start for _, r in results}
     base = results[0][1].start
@@ -140,4 +141,44 @@ def test_compare_aggressive_without_refuges_in_list():
 
     data = {k: v for k, v in universe(900).items() if k in ("SPY", "QQQ")}
     labels = [label for label, _ in compare_aggressive(Settings(assets=[Asset(k) for k in data]), data)]
-    assert len(labels) == 5 and not any("sin " in label for label in labels)
+    assert len(labels) == 6 and not any("sin GLD" in label for label in labels)
+
+
+
+def test_all_in_weights_only_count_assets_in_trend():
+    data = universe(600)
+    s = Settings(assets=[Asset(k) for k in data])
+    s.strategy.core_allocation = "tendencia"
+    a = Analyst(data, s)
+    d = a.dates["SPY"][-1]
+    trending = [sym for sym in data if a.in_trend(sym, len(a.feats[sym]) - 1)]
+    assert trending and len(trending) < len(data)
+    weights = {sym: a.core_weight(sym, d) for sym in trending}
+    assert sum(weights.values()) == pytest.approx(s.risk.max_total_exposure)  # todo entre los que están en tendencia
+    s.strategy.core_allocation = "lista"
+    assert sum(a.core_weight(sym, d) for sym in trending) < s.risk.max_total_exposure
+
+
+def test_all_in_backtest_stays_invested():
+    from bot_trader.backtest import run_backtest
+
+    data = {k: v for k, v in universe(900).items() if k in ("SPY", "QQQ", "GLD", "TLT")}
+    s = Settings(assets=[Asset(k) for k in data])
+    s.strategy.kind, s.strategy.core_allocation = "nucleo", "tendencia"
+    s.risk.max_total_exposure, s.risk.max_asset_exposure = 1.0, 0.40
+    res = run_backtest(s, data)
+    s.strategy.core_allocation = "lista"
+    base = run_backtest(s, data)
+    assert res.exposure >= base.exposure and res.trades
+
+
+def test_all_in_config_key(tmp_path):
+    cfg = tmp_path / "e.toml"
+    cfg.write_text('[estrategia]\ntipo = "nucleo"\nreparto_nucleo = "tendencia"\n[[activos]]\nsimbolo = "SPY"\n',
+                   encoding="utf-8")
+    s = load_settings(cfg)
+    s.validate()
+    assert s.strategy.core_allocation == "tendencia"
+    s.strategy = replace(s.strategy, core_allocation="todo")
+    with pytest.raises(ConfigError, match="reparto_nucleo"):
+        s.validate()

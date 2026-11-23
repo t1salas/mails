@@ -97,6 +97,10 @@ class StrategyParams:
     kind: str = "agente"
     core_exit_margin: float = 0.02  # núcleo: sale si el cierre cae 2 % bajo la media (evita entrar y salir por ruido)
     core_stop: float = 0.20  # núcleo: stop de protección fijo a 20 % bajo la entrada (por si hay un desplome)
+    # núcleo: entre quiénes se reparte el capital
+    #   lista     = entre todos los activos de la lista; la parte de los que no están en tendencia queda en efectivo
+    #   tendencia = "all in": todo entre los que están en tendencia, completando las posiciones que quedaron chicas
+    core_allocation: str = "lista"
     fast_sma: int = 50
     slow_sma: int = 200
     rsi_period: int = 14
@@ -207,6 +211,8 @@ class Settings:
             raise ConfigError('tipo debe ser "agente" o "nucleo"')
         if not 0 <= s.core_exit_margin < 0.2 or not 0.05 <= s.core_stop <= 0.5:
             raise ConfigError("margen_salida_nucleo debe estar entre 0 y 0.2, y stop_nucleo entre 0.05 y 0.5")
+        if s.core_allocation not in ("lista", "tendencia"):
+            raise ConfigError('reparto_nucleo debe ser "lista" o "tendencia"')
         if s.kind == "nucleo" and r.allow_short:
             raise ConfigError("el tipo nucleo solo compra: pon permitir_cortos = false")
         if s.exit_style not in ("seguimiento", "objetivo"):
@@ -280,6 +286,7 @@ _STRATEGY = {
     "tipo": "kind",
     "margen_salida_nucleo": "core_exit_margin",
     "stop_nucleo": "core_stop",
+    "reparto_nucleo": "core_allocation",
     "estilo_salida": "exit_style",
     "desacuerdo_maximo": "max_disagreement",
     "media_rapida": "fast_sma",

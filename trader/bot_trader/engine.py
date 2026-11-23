@@ -35,6 +35,7 @@ from bot_trader.sources import NewsSource, PriceSource, make_price_source
 
 log = logging.getLogger(__name__)
 PENDING_WINDOW = timedelta(days=4)  # órdenes pendientes que todavía se esperan
+TOP_UP_TOLERANCE = 0.20  # "all in": se completa una posición si le falta más de 20 % de su peso
 
 
 @dataclass
@@ -417,11 +418,50 @@ class Bot:
                              leverage=self.s.risk.leverage)
                 )
 
+        if self.s.strategy.kind == "nucleo" and self.s.strategy.core_allocation == "tendencia" and guard.can_open:
+            cash = self._top_up(result, analyst, positions, pending_symbols, stale, equity, cash, now)
+
         self.journal.set("ultima_decision", now.date().isoformat())
         for sym, bars in candles.items():
             self.journal.set(f"vela:{sym}", bars[-1].date.date().isoformat())
         changed = bool(result.exits) or any(x.kind in ("ejecutada", "pendiente") for x in result.actions)
         return self._finish(result, account, prices, changed)
+
+    def _top_up(self, result, analyst, positions, pending_symbols, stale, equity, cash, now) -> float:
+        """"All in": completa las posiciones que quedaron por debajo de su peso.
+
+        Pasa cuando un activo sale de tendencia (su dinero queda libre) o cuando se compró con un
+        reparto anterior. Solo agrega si le falta más de 20 % de su peso, para no operar por migajas.
+        """
+        rp, sp = self.s.risk, self.s.strategy
+        for a in result.analyses:
+            sig = a.signal
+            if sig is None or sig.action != "MANTENER" or sig.symbol in pending_symbols or sig.symbol in stale:
+                continue
+            held = [p for p in positions if p.symbol == sig.symbol]
+            if not held:
+                continue
+            weight = analyst.core_weight(sig.symbol, analyst.dates[sig.symbol][-1]) or 0.0
+            target = min(weight, rp.max_asset_exposure) * equity
+            have = sum(p.value for p in held)
+            if have >= target * (1 - TOP_UP_TOLERANCE):
+                continue
+            room = max(rp.max_total_exposure * equity - sum(p.exposure for p in positions), 0.0) / rp.leverage
+            limits = [target - have, cash, room] + ([rp.max_order_real] if self.broker.real_money else [])
+            amount = round(min(limits), 2)
+            if amount < rp.min_order:
+                continue
+            top = Signal(symbol=sig.symbol, action="COMPRAR", price=sig.price, is_buy=True,
+                         stop=sig.price * (1 - sp.core_stop),
+                         reasons=[f"completar {sig.symbol} hasta su peso de {weight:.1%} del capital"])
+            note = f"completa la posición: tenía {have:,.2f} USD y le tocan {target:,.2f} ({weight:.1%})"
+            action = self._open(top, amount, note) if self.s.mode == "autonomo" else self._suggest(top, amount, note)
+            result.actions.append(action)
+            if action.kind in ("ejecutada", "pendiente", "sugerida"):
+                cash -= amount
+                positions.append(Position(id=f"reserva-{sig.symbol}", symbol=sig.symbol, is_buy=True, amount=amount,
+                                          units=0, entry_price=sig.price, stop=top.stop, target=None, opened_at=now))
+        return cash
 
     def _stale_symbols(self, candles: dict[str, list[Candle]]) -> set[str]:
         """Activos cuya última vela es la misma con la que ya se decidió (fin de semana, feriado)."""

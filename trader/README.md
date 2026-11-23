@@ -115,7 +115,8 @@ El reporte dice cuál rinde mejor por unidad de riesgo y si alguna supera al din
 - con hasta 30 % por activo;
 - sin los refugios (oro y bonos);
 - con media de 100 días;
-- todo junto.
+- todo junto;
+- **all in**: todo el capital entre los activos que están en tendencia (`reparto_nucleo = "tendencia"`). Completa las posiciones que quedan chicas cuando otro activo sale de tendencia. Siempre está casi todo invertido, pero más concentrado.
 
 Muestra cuánto rendimiento y cuánta caída agrega cada paso. Elige por la caída que aguantarías sin vender por miedo. Ojo: elegir la mejor de varias versiones con el mismo pasado siempre sobreestima lo que dará en el futuro.
 

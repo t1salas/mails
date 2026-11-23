@@ -296,6 +296,7 @@ def run_backtest(
     peak, prev_equity = initial, initial
     days_exposed = 0
     cooldown_days = math.ceil(rp.cooldown_hours / 24)
+    all_in = sp.kind == "nucleo" and sp.core_allocation == "tendencia"
 
     def close(symbol: str, raw_price: float, d: date, reason: str) -> None:
         nonlocal cash
@@ -325,6 +326,16 @@ def run_backtest(
             order = pending.pop(symbol, None)
             if order and order[0] == "close" and symbol in positions:
                 close(symbol, o, d, order[1])
+            elif order and order[0] == "add" and symbol in positions and order[1] <= cash:
+                # "all in": se suma a la posición existente (precio de entrada promedio)
+                p = positions[symbol]
+                fill = o * (1 + cost)
+                new_units = order[1] * rp.leverage / fill
+                p.entry_price = (p.entry_price * p.units + fill * new_units) / (p.units + new_units)
+                p.units += new_units
+                p.amount += order[1]
+                risk_at_entry[symbol] = risk_at_entry.get(symbol, 0) + order[1] * sp.core_stop
+                cash -= order[1]
             elif order and order[0] == "open" and symbol not in positions:
                 _, is_buy, amount, stop, target, trailing, dist = order
                 beyond_target = target is not None and (o >= target if is_buy else o <= target)
@@ -380,6 +391,7 @@ def run_backtest(
 
         # 3. Decisiones al cierre (se ejecutan mañana)
         entries = []
+        top_ups: list[str] = []
         for symbol, idx in index.items():
             t = idx.get(d)
             if t is None:
@@ -398,6 +410,8 @@ def run_backtest(
                 recent = last_exit.get(symbol)
                 if recent is None or (d - recent).days >= cooldown_days:
                     entries.append((sig, t))
+            elif sig.action == "MANTENER" and all_in and not daily_halt:
+                top_ups.append(symbol)
         entries.sort(key=lambda e: e[0].probability.expectancy_r if e[0].probability else 0, reverse=True)
         open_now = list(positions.values())
         reserved = 0.0
@@ -426,6 +440,19 @@ def run_backtest(
                          entry_price=sig.price, stop=sig.stop, target=sig.target, opened_at=_ts(d),
                          leverage=rp.leverage)
             )
+        for symbol in top_ups:  # "all in": completar lo que quedó por debajo de su peso
+            p = positions[symbol]
+            target = min(analyst.core_weight(symbol, d) or 0.0, rp.max_asset_exposure) * equity
+            gap = target - p.value
+            if p.value >= target * 0.8:
+                continue
+            room = max(rp.max_total_exposure * equity - sum(x.exposure for x in open_now), 0.0)
+            amount = min(gap, cash - reserved, room)
+            if amount >= rp.min_order:
+                pending[symbol] = ("add", amount)
+                reserved += amount
+                open_now.append(Position(id="tmp", symbol=symbol, is_buy=True, amount=amount, units=0,
+                                         entry_price=p.entry_price, stop=None, target=None, opened_at=_ts(d)))
 
     end = calendar[-1]
     for symbol in list(positions):
@@ -538,11 +565,17 @@ def compare_aggressive(
 
     refuges = sorted(set(data) & DEFENSIVE)
     no_refuge = {k: v for k, v in data.items() if k not in DEFENSIVE}
+    def all_in_mode(s: Settings) -> None:
+        s.risk.max_total_exposure = 1.0
+        s.risk.max_asset_exposure = max(s.risk.max_asset_exposure, 0.40)
+        s.strategy.core_allocation = "tendencia"
+
     variants = [
         ("núcleo actual (80 %)", [], data),
         ("núcleo al 100 %", [all_in], data),
         ("núcleo 100 %, hasta 30 % por activo", [all_in, heavier], data),
         ("núcleo con media de 100 días", [faster], data),
+        ("all in: 100 % entre los que están en tendencia", [all_in_mode], data),
     ]
     if refuges and no_refuge:
         quitados = ", ".join(refuges)
@@ -556,6 +589,8 @@ def compare_aggressive(
     for label, changes, subset in variants:
         variant = deepcopy(settings)
         variant.strategy.kind = "nucleo"
+        variant.strategy.core_allocation = "lista"
+        variant.risk.max_total_exposure = 0.8  # punto de partida común; cada variante cambia desde aquí
         variant.risk.allow_short = False
         for change in changes:
             change(variant)
