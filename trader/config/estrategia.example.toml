@@ -114,6 +114,7 @@ anios_minimos = 2                # años invirtiendo (si el ranking lo informa)
 apalancamiento_alto_maximo = 0.10
 copiadores_minimos = 500
 copiando_a_otros_maximo = 0.50   # que opere él mismo, no que copie a otros
+ganancia_minima_periodo = 0.0    # no copiar a quien perdió en el periodo del ranking, aunque su historia sea buena
 monto_minimo_copia = 200         # mínimo de eToro por copia (USD)
 revisar_cada_dias = 30           # revisión completa; si hay cupos libres y efectivo, reintenta a diario
 tolerancia = 1.25                # a quien ya copias se le exigen filtros 25 % más laxos (evita entrar y salir)

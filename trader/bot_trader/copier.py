@@ -50,7 +50,8 @@ class Candidate:
 
     def line(self) -> str:
         return (
-            f"{self.username}: riesgo {self.risk:.0f}, {self.annual_return * 100:+.1f} %/año, "
+            f"{self.username}: riesgo {self.risk:.0f}, {self.annual_return * 100:+.1f} %/año"
+            + (f" (último periodo {self.gain * 100:+.1f} %)" if self.gain is not None else "") + ", "
             f"caída máx {self.drawdown * 100:.1f} %, meses positivos {self.profitable_months * 100:.0f} %, "
             + (f"{self.years:.1f} años, " if self.years is not None else "")
             + f"{self.copiers:,} copiadores"
@@ -146,7 +147,10 @@ def rejection(c: Candidate, p: CopyParams, tolerance: float = 1.0) -> str | None
     if c.copying_others > p.max_copying_others * t:
         return f"{c.copying_others * 100:.0f} % de su cartera copia a otros"
     if c.annual_return <= 0:
-        return "no gana dinero en el periodo"
+        return "no gana dinero en su historial"
+    # A quien ya copias se le tolera hasta 10 % de pérdida en el periodo antes de dejarlo.
+    if c.gain is not None and c.gain < p.min_period_gain - (0.10 if t > 1 else 0.0):
+        return f"perdió {abs(c.gain) * 100:.0f} % en el periodo del ranking"
     return None
 
 
@@ -232,6 +236,7 @@ def filter_counts(candidates: list[Candidate], p: CopyParams) -> dict[str, int]:
         "copiadores": lambda c: c.copiers >= p.min_copiers,
         "copia a otros": lambda c: c.copying_others <= p.max_copying_others,
         "gana": lambda c: c.annual_return > 0,
+        "gana en el periodo": lambda c: c.gain is None or c.gain >= p.min_period_gain,
     }
     return {name: sum(1 for c in candidates if ok(c)) for name, ok in checks.items()}
 

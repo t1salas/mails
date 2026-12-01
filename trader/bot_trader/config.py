@@ -143,6 +143,7 @@ class CopyParams:
     min_profitable_months: float = 0.55
     min_years: float = 2.0
     max_high_leverage: float = 0.10  # fracción de operaciones con apalancamiento alto
+    min_period_gain: float = 0.0  # ganancia mínima en el periodo del ranking (0 = no haber perdido)
     max_copying_others: float = 0.50  # fracción de su cartera metida en copiar a otros
     min_amount: float = 200.0  # mínimo de eToro para iniciar una copia
     review_days: int = 30
@@ -363,6 +364,7 @@ _COPY = {
     "anios_minimos": "min_years",
     "apalancamiento_alto_maximo": "max_high_leverage",
     "copiando_a_otros_maximo": "max_copying_others",
+    "ganancia_minima_periodo": "min_period_gain",
     "monto_minimo_copia": "min_amount",
     "revisar_cada_dias": "review_days",
     "tolerancia": "tolerance",

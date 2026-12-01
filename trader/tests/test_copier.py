@@ -301,3 +301,9 @@ def test_is_due_retries_daily_while_slots_are_free():
     assert not m.is_due(NOW, mirrors=4, free_cash=10_000)  # todo lleno: espera la revisión mensual
     m.journal.set("copia:ultima_revision", (NOW - timedelta(days=31)).isoformat())
     assert m.is_due(NOW, mirrors=4, free_cash=0)
+
+
+def test_rejects_investor_that_lost_in_the_period_despite_good_history():
+    c = parse_candidate(item("fading", annualizedReturn=0.24, gain=-0.28), NOW)
+    assert "perdió 28 %" in rejection(c, CopyParams())
+    assert rejection(parse_candidate(item("ok", gain=0.04), NOW), CopyParams()) is None
