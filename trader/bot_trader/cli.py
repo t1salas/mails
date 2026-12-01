@@ -272,6 +272,16 @@ def _shape(data) -> str:
     return type(data).__name__
 
 
+def _first_list(data):
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for v in data.values():
+            if isinstance(v, list) and v:
+                return v
+    return []
+
+
 def cmd_explorar_copy(args) -> int:
     """Solo lectura: qué funciones de copy trading responden con tus llaves."""
     settings = _settings(args)
@@ -294,6 +304,33 @@ def cmd_explorar_copy(args) -> int:
             print(f"  --   {label:<28} {path}  -> HTTP {exc.status}: {exc.message[:80]}")
         except Exception as exc:
             print(f"  --   {label:<28} {path}  -> {type(exc).__name__}")
+    # Búsqueda y rankings piden un periodo: se prueban los nombres que usa eToro en su sitio.
+    periods = ["OneYearAgo", "LastYear", "CurrYear", "SixMonthsAgo", "LastTwoYears", "TwoYearsAgo", "1y", "12m"]
+    for label, path, extra in (
+        ("búsqueda de usuarios", "/api/v1/user-info/people/search", {"popularInvestor": "true", "pageSize": "3"}),
+        ("rankings", "/api/v2/portfolios/rankings", {"pageSize": "3"}),
+    ):
+        for period in periods:
+            try:
+                data = client.request("GET", path, params={**extra, "period": period})
+            except EtoroError as exc:
+                print(f"  --   {label:<20} period={period:<14} -> HTTP {exc.status}: {exc.message[:70]}")
+                continue
+            except Exception as exc:
+                print(f"  --   {label:<20} period={period:<14} -> {type(exc).__name__}")
+                continue
+            print(f"  OK   {label:<20} period={period:<14} -> {_shape(data)}")
+            items = _first_list(data)
+            if items:
+                first = items[0]
+                print(f"         campos de cada inversor: {sorted(first)[:40] if isinstance(first, dict) else type(first).__name__}")
+                for item in items[:3]:
+                    if isinstance(item, dict):
+                        print("         ejemplo: " + ", ".join(
+                            f"{k}={item[k]}" for k in sorted(item)
+                            if isinstance(item[k], (int, float, str, bool)) and len(str(item[k])) < 30
+                        )[:300])
+            break
     try:
         mirrors = ci_get(client.portfolio(), "mirrors", default=[]) or []
         print(f"Copias activas en tu cartera {client.env}: {len(mirrors)}")
