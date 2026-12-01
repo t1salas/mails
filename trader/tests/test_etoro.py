@@ -320,18 +320,16 @@ def test_explorar_copy_only_reads(fake, tmp_path, monkeypatch, capsys):
     assert all(r.method == "GET" for r in fake.requests)  # nunca envía órdenes ni copias
 
 
-def test_explorar_copy_orden_only_sends_empty_bodies(fake, tmp_path, monkeypatch, capsys):
+def test_explorar_copy_orden_never_sends_an_amount(fake, tmp_path, monkeypatch, capsys):
     import json
-
-    import httpx
 
     from bot_trader import cli
 
     monkeypatch.setattr(cli, "_client", lambda settings: client(fake))
     monkeypatch.setattr(cli, "_settings", lambda args: None)
-    monkeypatch.setattr(httpx, "get", lambda *a, **k: httpx.Response(403, text="bloqueado"))
     assert cli.main(["explorar-copy", "--usuario", "alguien", "--orden"]) == 0
     out = capsys.readouterr().out
-    assert "Rutas para iniciar una copia" in out and "Documentación" in out
+    assert "Orden de copia" in out
     posts = [r for r in fake.requests if r.method != "GET"]
-    assert posts and all(r.method == "POST" and json.loads(r.content or b"{}") == {} for r in posts)
+    assert posts and all(r.method == "POST" and json.loads(r.content or b"{}").get("Amount", 0) == 0
+                         for r in posts)  # monto 0: nunca puede crear una copia

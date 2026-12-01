@@ -283,55 +283,46 @@ def _first_list(data):
     return []
 
 
-# Rutas posibles para iniciar una copia. Se prueban con un cuerpo VACÍO: sin inversor ni monto
-# eToro no puede crear nada, pero su mensaje de error dice qué campos pide.
+COPY_PATH = "/api/v2/trading/copy"
+# Cuerpos que eToro SIEMPRE rechaza (el monto es 0): no pueden crear una copia, pero su
+# validación lista los campos que pide y sus nombres exactos.
 COPY_ORDER_PROBES = [
-    "/api/v1/trading/execution/{env}/copy",
-    "/api/v2/trading/execution/{env}/copy",
-    "/api/v1/trading/execution/{env}/mirrors",
-    "/api/v2/trading/execution/{env}/mirrors",
-    "/api/v1/trading/execution/{env}/copy-trading",
-    "/api/v2/trading/{env}/copy",
-    "/api/v2/trading/copy",
+    {},
+    {"Amount": 0, "ReferenceID": "00000000-0000-0000-0000-000000000001", "ParentCID": 0},
+    {"Amount": 0, "ReferenceID": "00000000-0000-0000-0000-000000000002", "ParentUsername": "x",
+     "StopLossPercentage": 0, "CopyExistingPositions": True, "IsDemo": True},
 ]
-DOCS_INDEX = "https://api-portal.etoro.com/llms.txt"
+
+
+def _validation_lines(message: str) -> list[str]:
+    text = message.replace("\\n", "\n")
+    parts = [p.strip(" -\"{}") for p in text.replace("Validation failed:", "").split("\n -- ")]
+    return [p for p in parts if p and not p.startswith("error\"")]
 
 
 def _probe_copy_orders(client: EtoroClient) -> None:
-    import httpx
-
     if client.env != "demo":
-        print("\nLa prueba de rutas de copia solo se hace en la cuenta demo.")
+        print("\nLa prueba de la orden de copia solo se hace en la cuenta demo.")
         return
-    env_part = "demo"
-    print("\nRutas para iniciar una copia (cuerpo vacío: no puede crear nada, solo leer el error):")
-    for raw in COPY_ORDER_PROBES:
-        path = raw.replace("{env}", env_part)
+    print(f"\nOrden de copia {COPY_PATH} (monto 0: eToro la rechaza siempre, solo se lee su validación):")
+    for i, body in enumerate(COPY_ORDER_PROBES, start=1):
         try:
-            data = client.request("POST", path, body={})
-            print(f"  ??   {path} -> respondió OK: {str(data)[:200]}")
+            data = client.request("POST", COPY_PATH, body=body)
+            print(f"  prueba {i}: ?? respondió OK: {str(data)[:300]}")
         except EtoroError as exc:
-            print(f"  {exc.status}  {path} -> {exc.message[:160]}")
+            print(f"  prueba {i} {sorted(body)}: HTTP {exc.status}")
+            for line in _validation_lines(exc.message):
+                print(f"     - {line[:300]}")
         except Exception as exc:
-            print(f"  --   {path} -> {type(exc).__name__}")
-    fake = "00000000-0000-0000-0000-000000000000"
-    for path in (f"/api/v2/trading/copy/{fake}", f"/api/v2/trading/info/{env_part}/copy/{fake}"):
+            print(f"  prueba {i}: {type(exc).__name__}")
+    for path in (COPY_PATH, f"{COPY_PATH}/00000000-0000-0000-0000-000000000000"):
         try:
             data = client.request("GET", path)
-            print(f"  OK   GET {path} -> {str(data)[:200]}")
+            print(f"  GET {path} -> OK {str(data)[:300]}")
         except EtoroError as exc:
-            print(f"  {exc.status}  GET {path} -> {exc.message[:160]}")
+            print(f"  GET {path} -> HTTP {exc.status}: {exc.message[:300]}")
         except Exception as exc:
-            print(f"  --   GET {path} -> {type(exc).__name__}")
-    # La documentación oficial (desde este servidor; en la nube la bloquea Cloudflare).
-    try:
-        r = httpx.get(DOCS_INDEX, timeout=20, follow_redirects=True)
-        lines = [ln.strip() for ln in r.text.splitlines() if "cop" in ln.lower() or "mirror" in ln.lower()]
-        print(f"\nDocumentación ({DOCS_INDEX}): HTTP {r.status_code}, {len(lines)} línea(s) sobre copias")
-        for ln in lines[:25]:
-            print("  " + ln[:220])
-    except Exception as exc:
-        print(f"\nDocumentación: no se pudo leer ({type(exc).__name__})")
+            print(f"  GET {path} -> {type(exc).__name__}")
 
 
 def cmd_explorar_copy(args) -> int:
