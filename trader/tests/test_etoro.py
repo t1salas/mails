@@ -306,3 +306,15 @@ def test_account_takes_real_amount_from_portfolio(fake, tmp_path):
     assert p.amount == 7330.0 and p.units == 112.9 and p.entry_price == 64.92 and p.target is None
     saved = journal.open_positions()[0]
     assert saved.amount == 7330.0 and saved.entry_price == 64.92
+
+
+
+def test_explorar_copy_only_reads(fake, tmp_path, monkeypatch, capsys):
+    from bot_trader import cli
+
+    monkeypatch.setattr(cli, "_client", lambda settings: client(fake))
+    monkeypatch.setattr(cli, "_settings", lambda args: None)
+    assert cli.main(["explorar-copy", "--usuario", "alguien"]) == 0
+    out = capsys.readouterr().out
+    assert "perfil de usuario" in out and "rankings" in out and "Copias activas" in out
+    assert all(r.method == "GET" for r in fake.requests)  # nunca envía órdenes ni copias

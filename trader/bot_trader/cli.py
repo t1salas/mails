@@ -249,6 +249,60 @@ def _eligibility_line(client: EtoroClient, iid: int, settings: Settings) -> str:
     return "  |  ".join(parts)
 
 
+# Rutas de copy trading que aparecen en la documentación de eToro o en clientes de terceros. No están
+# verificadas: este comando solo las consulta (GET) para saber cuáles responden con tus llaves.
+COPY_PROBES = [
+    ("perfil de usuario", "/api/v1/user-info/people", {"usernames": "{user}"}),
+    ("búsqueda de usuarios", "/api/v1/user-info/people/search", {"popularInvestor": "true", "pageSize": "5"}),
+    ("búsqueda de usuarios (v2)", "/api/v1/users/search", {"query": "a", "pageSize": "5"}),
+    ("inversores populares", "/api/v1/copy/popular-investors", {"pageSize": "5"}),
+    ("rankings", "/api/v2/portfolios/rankings", {"pageSize": "5"}),
+    ("rendimiento de un usuario", "/api/v1/user-info/people/{user}/gain", {}),
+    ("riesgo de un usuario", "/api/v1/user-info/people/{user}/daily-risk", {}),
+]
+
+
+def _shape(data) -> str:
+    if isinstance(data, dict):
+        keys = list(data)[:8]
+        lists = {k: len(v) for k, v in data.items() if isinstance(v, list)}
+        return f"llaves {keys}" + (f", listas {lists}" if lists else "")
+    if isinstance(data, list):
+        return f"lista de {len(data)} elementos"
+    return type(data).__name__
+
+
+def cmd_explorar_copy(args) -> int:
+    """Solo lectura: qué funciones de copy trading responden con tus llaves."""
+    settings = _settings(args)
+    client = _client(settings)
+    user = args.usuario
+    if not user:
+        try:
+            user = str(ci_get(client.me(), "username", "userName", default="") or "")
+        except EtoroError:
+            user = ""
+    user = user or "me"
+    print(f"Probando funciones de copy trading (solo lectura, ejemplo de usuario: {user})")
+    for label, path, params in COPY_PROBES:
+        path = path.replace("{user}", user)
+        query = {k: v.replace("{user}", user) for k, v in params.items()}
+        try:
+            data = client.request("GET", path, params=query or None)
+            print(f"  OK   {label:<28} {path}  -> {_shape(data)}")
+        except EtoroError as exc:
+            print(f"  --   {label:<28} {path}  -> HTTP {exc.status}: {exc.message[:80]}")
+        except Exception as exc:
+            print(f"  --   {label:<28} {path}  -> {type(exc).__name__}")
+    try:
+        mirrors = ci_get(client.portfolio(), "mirrors", default=[]) or []
+        print(f"Copias activas en tu cartera {client.env}: {len(mirrors)}")
+    except EtoroError as exc:
+        print(f"No pude leer tus copias: {exc}")
+    print("Pégale esta salida a Claude: con ella se arma el copiador automático.")
+    return 0
+
+
 def cmd_buscar(args) -> int:
     client = _client(_settings(args))
     for item in client.search(args.texto)[:25]:
@@ -313,6 +367,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--agresivo", action="store_true", help="compara versiones más agresivas del núcleo")
     p.set_defaults(fn=cmd_backtest)
     sub.add_parser("verificar-etoro").set_defaults(fn=cmd_verificar)
+    p = sub.add_parser("explorar-copy")
+    p.add_argument("--usuario", default="", help="usuario de eToro para probar las consultas (por defecto, el tuyo)")
+    p.set_defaults(fn=cmd_explorar_copy)
     sub.add_parser("probar-telegram").set_defaults(fn=cmd_probar_telegram)
     p = sub.add_parser("buscar")
     p.add_argument("texto")
