@@ -283,6 +283,14 @@ class Bot:
     def bot_equity(self, account: Account) -> tuple[float, float]:
         """(capital, efectivo) que el bot puede usar. Respeta `capital_maximo_bot` si existe."""
         cap = self.s.risk.bot_capital
+        copy = self.s.copy
+        if copy.enabled:
+            # Con copy trading la cuenta se comparte: el bot solo usa su parte del capital
+            # (con porcentaje_capital = 1 no abre nada nuevo; sigue cuidando lo que ya tiene).
+            # El capital para medir caídas es el total de la cuenta, copias incluidas.
+            invested = sum(p.amount for p in account.positions)
+            free = account.equity * (1 - copy.share) - invested
+            return account.equity, max(min(account.cash, free), 0.0)
         if cap <= 0:
             return account.equity, account.cash
         equity = cap + self.journal.realized_pnl() + sum(p.pnl for p in account.positions)

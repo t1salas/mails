@@ -384,3 +384,17 @@ def test_all_in_tops_up_a_small_position(settings, data):
     assert total == pytest.approx(10_000 * 0.40, rel=0.02)
     r2 = bot.run_cycle()  # ya está en su peso (y es la misma vela): no vuelve a comprar
     assert not [a for a in r2.actions if a.kind == "ejecutada"]
+
+
+def test_bot_leaves_capital_to_copy_trading(tmp_path):
+    from bot_trader.config import Asset, Settings
+    from bot_trader.engine import build_bot
+
+    s = Settings(account="papel", db_path=str(tmp_path / "c.db"), assets=[Asset("SPY")])
+    bot = build_bot(s)
+    acc = Account(equity=100_000, cash=70_000, positions=[])
+    assert bot.bot_equity(acc) == (100_000, 70_000)
+    s.copy.enabled = True
+    assert bot.bot_equity(acc) == (100_000, 0.0)  # 100 % a copias: el bot no abre nada nuevo
+    s.copy.share = 0.7
+    assert bot.bot_equity(acc) == (100_000, pytest.approx(30_000))

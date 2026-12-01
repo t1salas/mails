@@ -172,3 +172,132 @@ def test_fetch_candidates_shrinks_page_and_stops_on_repeats():
     out = fetch_candidates(client, CopyParams(), NOW)
     assert len(out) == 50
     assert [c[2]["pageSize"] for c in client.calls] == ["100", "50", "50"]
+
+
+def test_units_are_detected_from_the_whole_ranking():
+    from bot_trader.copier import parse_rankings
+
+    # Todos en fracción (0.7 = 70 %): no se debe dividir otra vez por 100.
+    raw = [item(f"f{i}", profitableMonthsPct=0.7, peakToValley=-0.12, highLeveragePct=0.0) for i in range(3)]
+    (c, *_) = parse_rankings(raw, NOW)
+    assert c.profitable_months == pytest.approx(0.7) and c.drawdown == pytest.approx(0.12)
+    raw = [item(f"p{i}", profitableMonthsPct=70.0, peakToValley=-12.0) for i in range(3)]
+    (c, *_) = parse_rankings(raw, NOW)
+    assert c.profitable_months == pytest.approx(0.7) and c.drawdown == pytest.approx(0.12)
+
+
+def test_years_filter_skipped_when_dates_are_only_the_ranking_period():
+    from bot_trader.copier import filter_counts, parse_rankings
+
+    raw = [item(f"y{i}", firstActivity="2025-12-05T00:00:00Z") for i in range(3)]
+    cands = parse_rankings(raw, NOW)
+    assert all(c.years is None for c in cands)
+    assert rejection(cands[0], CopyParams()) is None
+    assert filter_counts(cands, CopyParams())["años"] == 3
+
+
+class FakeJournal:
+    def __init__(self):
+        self.data = {}
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def set(self, key, value):
+        self.data[key] = value
+
+
+class FakeAccount:
+    def __init__(self, equity, cash, positions=()):
+        self.equity, self.cash, self.positions = equity, cash, list(positions)
+
+
+class FakeBroker:
+    real_money = False
+
+    def __init__(self, equity=100_000, cash=80_000):
+        self.acc = FakeAccount(equity, cash)
+
+    def account(self, prices):
+        return self.acc
+
+
+class CopyClient:
+    """eToro de mentira: ranking, cartera y la orden de copia."""
+
+    def __init__(self, ranking):
+        self.ranking = ranking
+        self.mirrors = []
+        self.calls = []
+
+    def request(self, method, path, params=None, body=None, request_id=None):
+        self.calls.append((method, path, body, request_id))
+        if path.endswith("/rankings"):
+            return {"results": self.ranking if params["page"] == "1" else []}
+        if method == "POST":
+            self.mirrors.append({"mirrorID": len(self.mirrors) + 1, "parentUsername": body.get("ParentUsername")
+                                 or next(i["userName"] for i in self.ranking if i["cid"] == body["ParentCID"]),
+                                 "stopLossPercentage": body["StopLossPercentage"], "positions": [],
+                                 "availableAmount": body["Amount"], "initialInvestment": body["Amount"]})
+            return {"referenceId": body["ReferenceID"]}
+        if method == "GET" and "/trading/copy/" in path:
+            return {"status": "Executed"}
+        raise AssertionError(path)
+
+    def portfolio(self):
+        return {"mirrors": self.mirrors}
+
+
+def manager(ranking, enabled=True, **params):
+    from bot_trader.copier import CopyManager
+
+    s = Settings()
+    s.copy.enabled = enabled
+    for k, v in params.items():
+        setattr(s.copy, k, v)
+    client = CopyClient(ranking)
+    return CopyManager(s, client, FakeJournal(), FakeBroker(), clock=lambda: NOW, sleep=lambda _: None), client
+
+
+def test_review_starts_copies_with_valid_body_and_verifies():
+    ranking = [item(f"inv{i}", annualizedReturn=0.1 + i / 100) for i in range(6)]
+    m, client = manager(ranking, investors=3)
+    lines = m.review(execute=True)
+    posts = [c for c in client.calls if c[0] == "POST"]
+    assert len(posts) == 3
+    for _, path, body, rid in posts:
+        assert path == "/api/v2/trading/copy"
+        assert 0 < len(body["ReferenceID"]) <= 35 and rid == body["ReferenceID"]
+        assert body["Amount"] == pytest.approx(80_000 / 3, abs=0.01)
+        assert body["StopLossPercentage"] == 25 and body["ParentCID"] > 0
+    text = "\n".join(lines)
+    assert "COPIÉ a inv5" in text and "ya aparece en tus copias" in text
+    assert m.journal.get("copia:ultima_revision") == NOW.isoformat()
+    # Ya hay 3 copias y se acaba de revisar: no toca otra revisión hasta dentro de 30 días.
+    assert m.maybe_review() == []
+
+
+def test_review_is_skipped_when_disabled_and_dry_run_sends_nothing():
+    ranking = [item("a")]
+    m, client = manager(ranking, enabled=False)
+    assert m.maybe_review() == []
+    assert client.calls == []
+    m, client = manager(ranking)
+    lines = m.review(execute=False)
+    assert any("copiaría a a" in ln for ln in lines)
+    assert all(c[0] == "GET" for c in client.calls)
+    assert "copia:ultima_revision" not in m.journal.data
+
+
+def test_is_due_retries_daily_while_slots_are_free():
+    from datetime import timedelta
+
+    m, _ = manager([item("a")], investors=4)
+    assert m.is_due(NOW, mirrors=0, free_cash=0)  # nunca revisado
+    m.journal.set("copia:ultima_revision", (NOW - timedelta(hours=5)).isoformat())
+    assert not m.is_due(NOW, mirrors=2, free_cash=10_000)  # hace poco
+    m.journal.set("copia:ultima_revision", (NOW - timedelta(days=2)).isoformat())
+    assert m.is_due(NOW, mirrors=2, free_cash=10_000)  # cupos libres y efectivo
+    assert not m.is_due(NOW, mirrors=4, free_cash=10_000)  # todo lleno: espera la revisión mensual
+    m.journal.set("copia:ultima_revision", (NOW - timedelta(days=31)).isoformat())
+    assert m.is_due(NOW, mirrors=4, free_cash=0)

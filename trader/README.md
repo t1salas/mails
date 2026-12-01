@@ -284,6 +284,28 @@ Si prefieres aprobar cada operación, usa `modo = "sugerir"`: el agente te manda
 curl -fsSL https://raw.githubusercontent.com/t1salas/mails/claude/blissful-lamport-h4j2no/trader/deploy/actualizar.sh | bash
 ```
 
+## Copy trading automático (copiar a los mejores inversores)
+
+El agente puede repartir el capital entre los mejores inversores de eToro y vigilarlos solo.
+
+- **Cómo elige:** lee el ranking de eToro y deja solo a quien cumple todo: riesgo 3–5, sin meses
+  de riesgo extremo, caída máxima ≤ 25 %, mayoría de meses en ganancia, poco apalancamiento alto,
+  muchos copiadores y que opere él mismo. Entre esos, prefiere al que gana parejo con caídas
+  chicas (rendimiento ÷ caída × constancia), no al que más ganó.
+- **Cuánto:** `porcentaje_capital` del total, en partes iguales entre `inversores`, con un
+  Copy Stop Loss (`stop_copia`).
+- **Revisión:** completa cada `revisar_cada_dias`; si hay cupos libres y efectivo, reintenta a
+  diario. A quien ya copias no lo suelta por bajar en el ranking, solo si se vuelve riesgoso.
+  Cerrar una copia todavía se hace en la app de eToro: el agente avisa por Telegram cuándo y por qué.
+
+```bash
+python -m bot_trader elegir-copia     # a quién copiaría y con cuánto (solo lectura)
+python -m bot_trader copiar --si      # ejecutar la revisión ahora
+```
+
+Para que lo haga solo, pon `activar = true` en `[copia]`: el agente lo revisa en cada ciclo de
+`correr` y avisa por Telegram cada copia que inicia.
+
 ## Pasar a dinero REAL (solo después de semanas en demo)
 
 Lista de control:

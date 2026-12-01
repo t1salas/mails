@@ -9,6 +9,7 @@
   backtest           prueba la estrategia con datos históricos
   verificar-etoro    revisa llaves y conexión con eToro (solo lectura)
   elegir-copia       a qué inversores copiaría y con cuánto (solo lectura)
+  copiar --si        ejecuta ahora la revisión de copias (en `correr` es automática si [copia] activar = true)
   buscar TEXTO       busca instrumentos en eToro
   pausar / reanudar  freno de mano del bot
   cerrar-todo --si   cierra todas las posiciones del bot
@@ -120,6 +121,14 @@ def cmd_correr(args) -> int:
         except Exception as exc:  # que un error de red no apague el bot
             logging.exception("Falló el ciclo: %s", exc)
             send_telegram(settings.telegram_token, settings.telegram_chat_id, f"Bot trader: falló un ciclo ({exc})")
+        try:
+            _copy_round(_settings(args), execute=True, only_if_due=True)
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            logging.exception("Falló la revisión de copias: %s", exc)
+            send_telegram(settings.telegram_token, settings.telegram_chat_id,
+                          f"Bot trader: falló la revisión de copias ({exc})")
         if remote is not None:
             remote.serve(minutes * 60)  # entre ciclos atiende los comandos de Telegram
         else:
@@ -385,48 +394,70 @@ def cmd_explorar_copy(args) -> int:
     return 0
 
 
+def _copy_manager(settings: Settings):
+    from bot_trader.copier import CopyManager
+
+    bot = build_bot(settings)
+    return CopyManager(settings, _client(settings), bot.journal, bot.broker)
+
+
+def _copy_round(settings: Settings, execute: bool, only_if_due: bool = False) -> list[str]:
+    """Una revisión de copy trading. En `correr` solo corre si está activada y le toca."""
+    if only_if_due and not settings.copy.enabled:
+        return []
+    manager = _copy_manager(settings)
+    lines = manager.maybe_review() if only_if_due else manager.review(execute=execute)
+    if lines:
+        text = "\n".join(lines)
+        print(text)
+        if execute:
+            send_telegram(settings.telegram_token, settings.telegram_chat_id, text)
+    return lines
+
+
+RAW_FIELDS = ("riskScore", "maxMonthlyRiskScore", "peakToValley", "profitableMonthsPct", "firstActivity",
+              "highLeveragePct", "copiers", "annualizedReturn", "copyInvestmentPct", "gain")
+
+
 def cmd_elegir_copia(args) -> int:
     """Solo lectura: a quién copiaría y con cuánto, según los filtros de [copia]."""
-    from bot_trader.copier import fetch_candidates, parse_mirrors, plan_review, rejection
+    from bot_trader.copier import fetch_rankings, filter_counts, parse_rankings, rejection
 
     settings = _settings(args)
-    client = _client(settings)
     p = settings.copy
-    candidates = fetch_candidates(client, p)
-    portfolio = client.portfolio()
-    mirrors = parse_mirrors(portfolio)
-    bot = build_bot(settings)
-    account = bot.broker.account({})
-    bot_invested = sum(pos.amount for pos in account.positions)
-    plan = plan_review(candidates, mirrors, account.equity, account.cash, p, bot_invested=bot_invested)
-    passing = [c for c in candidates if rejection(c, p) is None]
-    print(f"Ranking de eToro (periodo {p.period}): {len(candidates)} inversores revisados, "
-          f"{len(passing)} cumplen los filtros.")
-    print(f"Cuenta {client.env}: capital {account.equity:,.2f} USD, efectivo {account.cash:,.2f}, "
-          f"bot invertido {bot_invested:,.2f}, {len(mirrors)} copia(s) activa(s).")
-    print("\nLos mejores que cumplen (ordenados por rendimiento / caída × constancia):")
-    for c in sorted(passing, key=lambda c: c.score, reverse=True)[:10]:
+    raw = fetch_rankings(_client(settings), p)
+    candidates = parse_rankings(raw)
+    passing = sorted((c for c in candidates if rejection(c, p) is None), key=lambda c: c.score, reverse=True)
+    print(f"Ranking de eToro (periodo {p.period}): {len(candidates)} inversores, {len(passing)} cumplen todo.")
+    if raw:
+        print("Campos: " + ", ".join(sorted(raw[0])))
+        print("Datos crudos de los 3 con más copiadores:")
+        for item in sorted(raw, key=lambda i: -float(ci_get(i, "copiers", default=0) or 0))[:3]:
+            print("  " + ", ".join(f"{k}={ci_get(item, k)}" for k in ("userName",) + RAW_FIELDS))
+    print("Cuántos pasan cada filtro por separado: " + ", ".join(
+        f"{k} {v}" for k, v in filter_counts(candidates, p).items()))
+    if candidates and all(c.years is None for c in candidates):
+        print("(el ranking no dice desde cuándo invierte cada uno: el filtro de años no se aplica)")
+    print("\nLos mejores que cumplen (rendimiento / caída × constancia):")
+    for c in passing[:10]:
         print(f"  {c.score:5.2f}  {c.line()}")
-    reasons: dict[str, int] = {}
-    for c in candidates:
-        r = rejection(c, p)
-        if r:
-            key = r.split(" ")[0] if not r.startswith("solo") else " ".join(r.split(" ")[:1] + r.split(" ")[2:4])
-            reasons[key] = reasons.get(key, 0) + 1
-    if reasons:
-        print("Descartados por: " + ", ".join(f"{k} ({v})" for k, v in sorted(reasons.items(), key=lambda x: -x[1])))
     print("\nPlan:")
-    for c, amount in plan.start:
-        print(f"  COPIAR   {c.username} con {amount:,.2f} USD (stop de copia {p.copy_stop * 100:.0f} %)")
-    for m, reason in plan.stop:
-        print(f"  DEJAR    {m.username}: {reason}")
-    for m in plan.keep:
-        print(f"  MANTENER {m.username} ({m.value:,.2f} USD, {m.pnl:+,.2f})")
-    for n in plan.notes:
-        print(f"  nota: {n}")
-    if not (plan.start or plan.stop):
-        print("  nada que cambiar")
-    print("\nNo se ejecutó nada (solo lectura).")
+    for line in _copy_manager(settings).review(execute=False)[1:]:
+        print(line)
+    print("\nNo se ejecutó nada (solo lectura). Para ejecutarlo: copiar --si")
+    return 0
+
+
+def cmd_copiar(args) -> int:
+    settings = _settings(args)
+    if not args.si:
+        print("Esto inicia copias reales en tu cuenta de eToro según el plan de elegir-copia. "
+              "Repite con --si para confirmar.")
+        return 1
+    if settings.account == "real" and not settings.copy.enabled:
+        print("En la cuenta real el copy trading debe estar activado en [copia] (activar = true).")
+        return 1
+    _copy_round(settings, execute=True)
     return 0
 
 
@@ -499,6 +530,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--orden", action="store_true", help="prueba también las rutas para iniciar una copia (con cuerpo vacío)")
     p.set_defaults(fn=cmd_explorar_copy)
     sub.add_parser("elegir-copia").set_defaults(fn=cmd_elegir_copia)
+    p = sub.add_parser("copiar")
+    p.add_argument("--si", action="store_true")
+    p.set_defaults(fn=cmd_copiar)
     sub.add_parser("probar-telegram").set_defaults(fn=cmd_probar_telegram)
     p = sub.add_parser("buscar")
     p.add_argument("texto")

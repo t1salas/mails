@@ -97,6 +97,27 @@ horas = 72                       # solo noticias de los últimos 3 días
 idioma = "en"                    # en | es  (en inglés hay mucha más cobertura financiera)
 refrescar_horas = 4              # reusa la última lectura de noticias durante 4 h (menos llamadas a Claude)
 
+[copia]
+# Copy trading automático: copia a los mejores inversores de eToro y les reparte el capital.
+# Mira primero a quién elegiría con `python -m bot_trader elegir-copia` (solo lectura).
+activar = false                  # true = el agente revisa y ejecuta las copias solo (dentro de `correr`)
+porcentaje_capital = 1.0         # parte de la cuenta para copias (1 = todo; el bot de tendencia no abre nada nuevo)
+inversores = 4                   # a cuántos copiar a la vez, en partes iguales
+stop_copia = 0.25                # Copy Stop Loss: eToro corta la copia si pierde 25 %
+periodo = "OneYearAgo"           # periodo del ranking de eToro
+riesgo_minimo = 3                # riesgo de eToro (1 a 10): ni demasiado quieto ni temerario
+riesgo_maximo = 5
+riesgo_mensual_maximo = 6        # su peor mes de riesgo
+caida_maxima = 0.25              # peor caída desde un máximo
+meses_positivos_minimos = 0.55
+anios_minimos = 2                # años invirtiendo (si el ranking lo informa)
+apalancamiento_alto_maximo = 0.10
+copiadores_minimos = 500
+copiando_a_otros_maximo = 0.50   # que opere él mismo, no que copie a otros
+monto_minimo_copia = 200         # mínimo de eToro por copia (USD)
+revisar_cada_dias = 30           # revisión completa; si hay cupos libres y efectivo, reintenta a diario
+tolerancia = 1.25                # a quien ya copias se le exigen filtros 25 % más laxos (evita entrar y salir)
+
 # Lista de activos: diversificada A PROPÓSITO. Lo sostenible viene de tener cosas que no se
 # mueven igual (acciones de EE. UU. y del mundo, oro, bonos, energía, cripto), no de apostar
 # todo a lo que más subió. Revisa con `python -m bot_trader verificar-etoro` que eToro los tenga;

@@ -37,7 +37,7 @@ class Candidate:
     drawdown: float  # fracción positiva (0.18 = cayó 18 %)
     profitable_months: float  # fracción
     copiers: int
-    years: float
+    years: float | None  # None = el ranking no dice desde cuándo invierte
     high_leverage: float  # fracción
     copying_others: float  # fracción
     gain: float | None = None
@@ -52,14 +52,28 @@ class Candidate:
         return (
             f"{self.username}: riesgo {self.risk:.0f}, {self.annual_return * 100:+.1f} %/año, "
             f"caída máx {self.drawdown * 100:.1f} %, meses positivos {self.profitable_months * 100:.0f} %, "
-            f"{self.years:.1f} años, {self.copiers:,} copiadores"
+            + (f"{self.years:.1f} años, " if self.years is not None else "")
+            + f"{self.copiers:,} copiadores"
         )
 
 
-def _pct(value, default: float = 0.0) -> float:
-    """Valores que eToro da en porcentaje (75.0 = 75 %) pasados a fracción."""
+# Campos que eToro puede dar en porcentaje (75.0) o en fracción (0.75). La escala se deduce
+# mirando a todos los inversores del ranking: si alguno pasa de 1, vienen en porcentaje.
+PCT_FIELDS = ("peakToValley", "profitableMonthsPct", "highLeveragePct", "copyInvestmentPct")
+
+
+def infer_scales(items: list[dict]) -> dict[str, float]:
+    scales = {}
+    for name in PCT_FIELDS:
+        values = [abs(_num(ci_get(i, name), 0.0)) for i in items if isinstance(i, dict)]
+        scales[name] = 100.0 if any(v > 1.0 for v in values) else 1.0
+    return scales
+
+
+def _pct(value, scale: float = 100.0, default: float = 0.0) -> float:
+    """Un porcentaje de eToro pasado a fracción."""
     try:
-        return float(value) / 100.0
+        return float(value) / scale
     except (TypeError, ValueError):
         return default
 
@@ -71,19 +85,28 @@ def _num(value, default: float = 0.0) -> float:
         return default
 
 
-def parse_candidate(item: dict, now: datetime | None = None) -> Candidate | None:
+def _years_since(value, now: datetime) -> float:
+    if not value:
+        return 0.0
+    try:
+        return max((now - parse_datetime(str(value))).days / 365.25, 0.0)
+    except ValueError:
+        return 0.0
+
+
+def parse_candidate(item: dict, now: datetime | None = None, scales: dict | None = None) -> Candidate | None:
     """Un inversor del ranking de eToro, con unidades normalizadas. None si falta lo esencial."""
     username = ci_get(item, "userName", "username", "user_name", "customerName", default="") or ""
     if not username:
         return None
     now = now or datetime.now(timezone.utc)
-    years = 0.0
-    first = ci_get(item, "firstActivity", "registrationDate", default=None)
-    if first:
-        try:
-            years = (now - parse_datetime(str(first))).days / 365.25
-        except ValueError:
-            years = 0.0
+    sc = {name: 100.0 for name in PCT_FIELDS}
+    sc.update(scales or {})
+    years = max(
+        _years_since(ci_get(item, "registrationDate", "joinDate", default=None), now),
+        _years_since(ci_get(item, "firstActivity", default=None), now),
+        _num(ci_get(item, "weeksSinceRegistration", default=0)) / 52.18,
+    )
     cid = ci_get(item, "cid", "customerId", default=None)
     gain = ci_get(item, "gain", default=None)
     return Candidate(
@@ -92,12 +115,12 @@ def parse_candidate(item: dict, now: datetime | None = None) -> Candidate | None
         risk=_num(ci_get(item, "riskScore"), 10),
         max_monthly_risk=_num(ci_get(item, "maxMonthlyRiskScore"), 10),
         annual_return=_num(ci_get(item, "annualizedReturn")),  # ya viene en fracción (0.24 = 24 %)
-        drawdown=abs(_pct(ci_get(item, "peakToValley"), -1.0)),  # viene en %: -18.5
-        profitable_months=_pct(ci_get(item, "profitableMonthsPct")),
+        drawdown=abs(_pct(ci_get(item, "peakToValley"), sc["peakToValley"], -1.0)),
+        profitable_months=_pct(ci_get(item, "profitableMonthsPct"), sc["profitableMonthsPct"]),
         copiers=int(_num(ci_get(item, "copiers"))),
         years=years,
-        high_leverage=_pct(ci_get(item, "highLeveragePct")),
-        copying_others=_pct(ci_get(item, "copyInvestmentPct")),
+        high_leverage=_pct(ci_get(item, "highLeveragePct"), sc["highLeveragePct"]),
+        copying_others=_pct(ci_get(item, "copyInvestmentPct"), sc["copyInvestmentPct"]),
         gain=_num(gain) if gain is not None else None,
         raw=item,
     )
@@ -114,7 +137,7 @@ def rejection(c: Candidate, p: CopyParams, tolerance: float = 1.0) -> str | None
         return f"cayó {c.drawdown * 100:.0f} % desde un máximo"
     if c.profitable_months < p.min_profitable_months / t:
         return f"solo {c.profitable_months * 100:.0f} % de meses positivos"
-    if c.years < p.min_years / t:
+    if c.years is not None and c.years < p.min_years / t:
         return f"solo {c.years:.1f} años de historial"
     if c.high_leverage > p.max_high_leverage * t:
         return f"{c.high_leverage * 100:.0f} % de operaciones con apalancamiento alto"
@@ -145,11 +168,11 @@ def select(candidates: list[Candidate], p: CopyParams, keep: set[str] | None = N
     return (kept + fresh)[: p.investors]
 
 
-def fetch_candidates(client, p: CopyParams, now: datetime | None = None) -> list[Candidate]:
-    """Lee varias páginas del ranking de eToro (solo lectura)."""
+def fetch_rankings(client, p: CopyParams) -> list[dict]:
+    """Lee varias páginas del ranking de eToro (solo lectura) y devuelve los inversores crudos."""
     from bot_trader.etoro import EtoroError
 
-    out: list[Candidate] = []
+    out: list[dict] = []
     seen: set[str] = set()
     size = p.page_size
     page = 1
@@ -169,16 +192,48 @@ def fetch_candidates(client, p: CopyParams, now: datetime | None = None) -> list
         items = ci_get(data, "results", "items", "data", default=[]) or []
         new = 0
         for item in items:
-            if isinstance(item, dict):
-                c = parse_candidate(item, now)
-                if c is not None and c.username.lower() not in seen:
-                    seen.add(c.username.lower())
-                    out.append(c)
-                    new += 1
+            if not isinstance(item, dict):
+                continue
+            name = str(ci_get(item, "userName", "username", "cid", default="")).lower()
+            if name and name not in seen:
+                seen.add(name)
+                out.append(item)
+                new += 1
         if len(items) < size or new == 0:
             break  # última página, o eToro ignora el número de página y repite lo mismo
         page += 1
     return out
+
+
+def parse_rankings(items: list[dict], now: datetime | None = None) -> list[Candidate]:
+    scales = infer_scales(items)
+    out = [c for c in (parse_candidate(i, now, scales) for i in items) if c is not None]
+    # Si nadie pasa de ~1.5 años, la fecha es el inicio del periodo del ranking, no de su historial:
+    # no sirve para medir experiencia y ese filtro se omite.
+    if out and max((c.years or 0.0) for c in out) < 1.5:
+        for c in out:
+            c.years = None
+    return out
+
+
+def fetch_candidates(client, p: CopyParams, now: datetime | None = None) -> list[Candidate]:
+    return parse_rankings(fetch_rankings(client, p), now)
+
+
+def filter_counts(candidates: list[Candidate], p: CopyParams) -> dict[str, int]:
+    """Cuántos inversores pasa cada filtro por separado (para entender qué tan estricto es)."""
+    checks = {
+        "riesgo": lambda c: p.min_risk <= c.risk <= p.max_risk,
+        "riesgo mensual": lambda c: c.max_monthly_risk <= p.max_monthly_risk,
+        "caída máxima": lambda c: c.drawdown <= p.max_drawdown,
+        "meses positivos": lambda c: c.profitable_months >= p.min_profitable_months,
+        "años": lambda c: c.years is None or c.years >= p.min_years,
+        "apalancamiento": lambda c: c.high_leverage <= p.max_high_leverage,
+        "copiadores": lambda c: c.copiers >= p.min_copiers,
+        "copia a otros": lambda c: c.copying_others <= p.max_copying_others,
+        "gana": lambda c: c.annual_return > 0,
+    }
+    return {name: sum(1 for c in candidates if ok(c)) for name, ok in checks.items()}
 
 
 @dataclass
@@ -279,3 +334,146 @@ def plan_review(
     if not chosen:
         plan.notes.append("ningún inversor del ranking cumple los filtros")
     return plan
+
+
+# --- ejecución ---------------------------------------------------------------------------
+
+COPY_PATH = "/api/v2/trading/copy"  # POST inicia o edita una copia; GET /{ReferenceID} dice cómo terminó
+LAST_REVIEW_KEY = "copia:ultima_revision"
+
+
+def copy_body(c: Candidate, amount: float, p: CopyParams, reference: str) -> dict:
+    """Cuerpo de la orden de copia. eToro valida Amount, ReferenceID (máx. 35 caracteres) y
+    ParentCID o ParentUsername."""
+    body = {
+        "ReferenceID": reference,
+        "Amount": round(amount, 2),
+        "StopLossPercentage": round(p.copy_stop * 100, 2),
+        "CopyExistingPositions": True,  # entra también a lo que ya tiene abierto: el dinero se mueve ya
+    }
+    if c.cid:
+        body["ParentCID"] = c.cid
+    else:
+        body["ParentUsername"] = c.username
+    return body
+
+
+def _brief(data, limit: int = 160) -> str:
+    text = str(data)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+class CopyManager:
+    """Revisa el ranking, decide y ejecuta las copias. Lo llama el agente en cada ciclo."""
+
+    def __init__(self, settings, client, journal, broker, clock=None, sleep=None):
+        import time
+
+        self.s = settings
+        self.p: CopyParams = settings.copy
+        self.client = client
+        self.journal = journal
+        self.broker = broker
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.sleep = sleep or time.sleep
+
+    def last_review(self) -> datetime | None:
+        raw = self.journal.get(LAST_REVIEW_KEY)
+        return parse_datetime(raw) if raw else None
+
+    def is_due(self, now: datetime, mirrors: int, free_cash: float) -> bool:
+        last = self.last_review()
+        if last is None:
+            return True
+        days = (now - last).total_seconds() / 86400
+        if days >= self.p.review_days:
+            return True
+        # Cupos libres con efectivo disponible: se reintenta una vez al día, no cada ciclo.
+        return mirrors < self.p.investors and free_cash >= self.p.min_amount and days >= 1
+
+    def maybe_review(self) -> list[str]:
+        """Revisa solo si toca. Devuelve líneas para el aviso (vacío = no hubo revisión)."""
+        if not self.p.enabled:
+            return []
+        account = self.broker.account({})
+        mirrors = parse_mirrors(self.client.portfolio())
+        bot_invested = sum(pos.amount for pos in account.positions)
+        reserved = max(account.equity * (1 - self.p.share) - bot_invested, 0.0)
+        if not self.is_due(self.clock(), len(mirrors), account.cash - reserved):
+            return []
+        return self.review(execute=True)
+
+    def review(self, execute: bool) -> list[str]:
+        now = self.clock()
+        candidates = fetch_candidates(self.client, self.p, now)
+        mirrors = parse_mirrors(self.client.portfolio())
+        account = self.broker.account({})
+        bot_invested = sum(pos.amount for pos in account.positions)
+        plan = plan_review(candidates, mirrors, account.equity, account.cash, self.p, bot_invested=bot_invested)
+        passing = sum(1 for c in candidates if rejection(c, self.p) is None)
+        lines = [f"Copy trading: revisé {len(candidates)} inversores del ranking, {passing} cumplen los filtros."]
+        for m in plan.keep:
+            lines.append(f"  mantengo a {m.username}: {m.value:,.2f} USD ({m.pnl:+,.2f})")
+        for m, reason in plan.stop:
+            # La API no deja ver aún cómo cerrar una copia: se avisa para hacerlo en la app.
+            lines.append(f"  conviene DEJAR de copiar a {m.username} ({reason}): hazlo en la app de eToro")
+        started: list[str] = []
+        for c, amount in plan.start:
+            if self.broker.real_money:
+                amount = min(amount, self.s.risk.max_order_real)
+            if not execute:
+                lines.append(f"  copiaría a {c.line()} con {amount:,.2f} USD")
+                continue
+            lines.append(self._start(c, amount))
+            started.append(c.username.lower())
+        for n in plan.notes:
+            lines.append(f"  nota: {n}")
+        if execute:
+            self.journal.set(LAST_REVIEW_KEY, now.isoformat())
+            if started:
+                lines.extend(self._verify(started))
+        if not (plan.start or plan.stop):
+            lines.append("  sin cambios")
+        return lines
+
+    def _start(self, c: Candidate, amount: float) -> str:
+        import uuid
+
+        from bot_trader.etoro import EtoroError
+
+        reference = uuid.uuid4().hex  # 32 caracteres: eToro acepta hasta 35
+        body = copy_body(c, amount, self.p, reference)
+        try:
+            self.client.request("POST", COPY_PATH, body=body, request_id=reference)
+        except EtoroError as exc:
+            return f"  NO pude copiar a {c.username}: HTTP {exc.status} {_brief(exc.message)}"
+        outcome = None
+        for _ in range(5):
+            self.sleep(2)
+            try:
+                outcome = self.client.request("GET", f"{COPY_PATH}/{reference}")
+                break
+            except EtoroError as exc:
+                outcome = f"HTTP {exc.status}"
+        self.journal.set(f"copia:orden:{reference}", f"{c.username} {amount:.2f}")
+        return (f"  COPIÉ a {c.line()}\n    con {amount:,.2f} USD y stop de copia de "
+                f"{self.p.copy_stop * 100:.0f} %. Respuesta de eToro: {_brief(outcome)}")
+
+    def _verify(self, names: list[str]) -> list[str]:
+        self.sleep(3)
+        try:
+            raw = self.client.portfolio()
+        except Exception as exc:
+            return [f"  no pude verificar las copias: {type(exc).__name__}"]
+        found = {str(ci_get(m, "parentUsername", default="")).lower(): m
+                 for m in ci_get(raw, "mirrors", default=[]) or []}
+        out = []
+        for name in names:
+            m = found.get(name)
+            if m is None:
+                out.append(f"  verificación: {name} todavía no aparece en tus copias (puede tardar unos minutos)")
+            else:
+                stop = ci_get(m, "stopLossPercentage", default=None)
+                out.append(f"  verificación: {name} ya aparece en tus copias"
+                           + (f", stop de copia {stop} %" if stop is not None else ""))
+        return out
