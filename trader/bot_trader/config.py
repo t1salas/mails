@@ -129,6 +129,29 @@ class NewsParams:
 
 
 @dataclass
+class CopyParams:
+    enabled: bool = False
+    share: float = 1.0  # fracción del capital de la cuenta que va a copias
+    investors: int = 4  # a cuántos inversores copiar a la vez
+    copy_stop: float = 0.25  # Copy Stop Loss: eToro deja de copiar si la copia pierde 25 %
+    period: str = "OneYearAgo"  # periodo del ranking de eToro
+    min_risk: int = 3
+    max_risk: int = 5
+    max_monthly_risk: int = 6  # su peor mes de riesgo en el periodo
+    max_drawdown: float = 0.25  # peor caída de máximo a mínimo
+    min_copiers: int = 500
+    min_profitable_months: float = 0.55
+    min_years: float = 2.0
+    max_high_leverage: float = 0.10  # fracción de operaciones con apalancamiento alto
+    max_copying_others: float = 0.50  # fracción de su cartera metida en copiar a otros
+    min_amount: float = 200.0  # mínimo de eToro para iniciar una copia
+    review_days: int = 30
+    tolerance: float = 1.25  # al revisar, un inversor que ya copias aguanta filtros 25 % más laxos
+    pages: int = 5  # páginas del ranking a revisar
+    page_size: int = 100
+
+
+@dataclass
 class Settings:
     account: str = "papel"
     mode: str = "sugerir"
@@ -149,6 +172,7 @@ class Settings:
     risk: RiskParams = field(default_factory=RiskParams)
     strategy: StrategyParams = field(default_factory=StrategyParams)
     news: NewsParams = field(default_factory=NewsParams)
+    copy: CopyParams = field(default_factory=CopyParams)
     # Secretos (solo de variables de entorno)
     etoro_api_key: str = ""
     etoro_user_key: str = ""
@@ -225,6 +249,19 @@ class Settings:
             raise ConfigError("debe cumplirse 0 < correlacion_alta <= correlacion_maxima <= 1")
         if not 0 <= s.news_weight <= 0.5:
             raise ConfigError("peso_noticias debe estar entre 0 y 0.5: las noticias no deben mandar solas")
+        c = self.copy
+        if not 0 < c.share <= 1:
+            raise ConfigError("porcentaje_capital de [copia] debe estar entre 0 y 1 (1 = todo el capital)")
+        if not 1 <= c.investors <= 20:
+            raise ConfigError("inversores de [copia] debe estar entre 1 y 20")
+        if not 0.05 <= c.copy_stop <= 0.95:
+            raise ConfigError("stop_copia debe estar entre 0.05 y 0.95 (eToro lo pide entre 5 % y 95 %)")
+        if not 1 <= c.min_risk <= c.max_risk <= 10:
+            raise ConfigError("debe cumplirse 1 <= riesgo_minimo <= riesgo_maximo <= 10")
+        if c.tolerance < 1:
+            raise ConfigError("tolerancia de [copia] debe ser 1 o más")
+        if c.enabled and self.account == "papel":
+            raise ConfigError("el copy trading necesita una cuenta de eToro: cuenta = \"demo\" o \"real\"")
         if self.account in ("demo", "real") and not self.has_etoro_keys:
             raise ConfigError(
                 f"la cuenta {self.account!r} necesita ETORO_API_KEY y ETORO_USER_KEY en el .env"
@@ -311,6 +348,25 @@ _NEWS = {
     "idioma": "language",
     "refrescar_horas": "refresh_hours",
 }
+_COPY = {
+    "activar": "enabled",
+    "porcentaje_capital": "share",
+    "inversores": "investors",
+    "stop_copia": "copy_stop",
+    "periodo": "period",
+    "riesgo_minimo": "min_risk",
+    "riesgo_maximo": "max_risk",
+    "riesgo_mensual_maximo": "max_monthly_risk",
+    "caida_maxima": "max_drawdown",
+    "copiadores_minimos": "min_copiers",
+    "meses_positivos_minimos": "min_profitable_months",
+    "anios_minimos": "min_years",
+    "apalancamiento_alto_maximo": "max_high_leverage",
+    "copiando_a_otros_maximo": "max_copying_others",
+    "monto_minimo_copia": "min_amount",
+    "revisar_cada_dias": "review_days",
+    "tolerancia": "tolerance",
+}
 _ASSET = {
     "simbolo": "symbol",
     "nombre": "name",
@@ -357,7 +413,7 @@ def load_settings(path: str | Path | None = None, env_file: str | Path | None = 
             raise ConfigError(f"no encuentro el archivo de configuración {p}")
         with p.open("rb") as fh:
             data = tomllib.load(fh)
-        known = {"general", "riesgo", "estrategia", "noticias", "activos"}
+        known = {"general", "riesgo", "estrategia", "noticias", "copia", "activos"}
         unknown = set(data) - known
         if unknown:
             raise ConfigError(f"secciones desconocidas: {sorted(unknown)}. Válidas: {sorted(known)}")
@@ -365,6 +421,7 @@ def load_settings(path: str | Path | None = None, env_file: str | Path | None = 
         _apply(settings.risk, data.get("riesgo", {}), _RISK, "riesgo")
         _apply(settings.strategy, data.get("estrategia", {}), _STRATEGY, "estrategia")
         _apply(settings.news, data.get("noticias", {}), _NEWS, "noticias")
+        _apply(settings.copy, data.get("copia", {}), _COPY, "copia")
         assets = []
         for i, raw in enumerate(data.get("activos", []), start=1):
             if "simbolo" not in raw:

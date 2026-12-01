@@ -8,6 +8,7 @@
   diario             últimas señales, órdenes y operaciones cerradas
   backtest           prueba la estrategia con datos históricos
   verificar-etoro    revisa llaves y conexión con eToro (solo lectura)
+  elegir-copia       a qué inversores copiaría y con cuánto (solo lectura)
   buscar TEXTO       busca instrumentos en eToro
   pausar / reanudar  freno de mano del bot
   cerrar-todo --si   cierra todas las posiciones del bot
@@ -282,6 +283,57 @@ def _first_list(data):
     return []
 
 
+# Rutas posibles para iniciar una copia. Se prueban con un cuerpo VACÍO: sin inversor ni monto
+# eToro no puede crear nada, pero su mensaje de error dice qué campos pide.
+COPY_ORDER_PROBES = [
+    "/api/v1/trading/execution/{env}/copy",
+    "/api/v2/trading/execution/{env}/copy",
+    "/api/v1/trading/execution/{env}/mirrors",
+    "/api/v2/trading/execution/{env}/mirrors",
+    "/api/v1/trading/execution/{env}/copy-trading",
+    "/api/v2/trading/{env}/copy",
+    "/api/v2/trading/copy",
+]
+DOCS_INDEX = "https://api-portal.etoro.com/llms.txt"
+
+
+def _probe_copy_orders(client: EtoroClient) -> None:
+    import httpx
+
+    if client.env != "demo":
+        print("\nLa prueba de rutas de copia solo se hace en la cuenta demo.")
+        return
+    env_part = "demo"
+    print("\nRutas para iniciar una copia (cuerpo vacío: no puede crear nada, solo leer el error):")
+    for raw in COPY_ORDER_PROBES:
+        path = raw.replace("{env}", env_part)
+        try:
+            data = client.request("POST", path, body={})
+            print(f"  ??   {path} -> respondió OK: {str(data)[:200]}")
+        except EtoroError as exc:
+            print(f"  {exc.status}  {path} -> {exc.message[:160]}")
+        except Exception as exc:
+            print(f"  --   {path} -> {type(exc).__name__}")
+    fake = "00000000-0000-0000-0000-000000000000"
+    for path in (f"/api/v2/trading/copy/{fake}", f"/api/v2/trading/info/{env_part}/copy/{fake}"):
+        try:
+            data = client.request("GET", path)
+            print(f"  OK   GET {path} -> {str(data)[:200]}")
+        except EtoroError as exc:
+            print(f"  {exc.status}  GET {path} -> {exc.message[:160]}")
+        except Exception as exc:
+            print(f"  --   GET {path} -> {type(exc).__name__}")
+    # La documentación oficial (desde este servidor; en la nube la bloquea Cloudflare).
+    try:
+        r = httpx.get(DOCS_INDEX, timeout=20, follow_redirects=True)
+        lines = [ln.strip() for ln in r.text.splitlines() if "cop" in ln.lower() or "mirror" in ln.lower()]
+        print(f"\nDocumentación ({DOCS_INDEX}): HTTP {r.status_code}, {len(lines)} línea(s) sobre copias")
+        for ln in lines[:25]:
+            print("  " + ln[:220])
+    except Exception as exc:
+        print(f"\nDocumentación: no se pudo leer ({type(exc).__name__})")
+
+
 def cmd_explorar_copy(args) -> int:
     """Solo lectura: qué funciones de copy trading responden con tus llaves."""
     settings = _settings(args)
@@ -331,12 +383,59 @@ def cmd_explorar_copy(args) -> int:
                             if isinstance(item[k], (int, float, str, bool)) and len(str(item[k])) < 30
                         )[:300])
             break
+    if args.orden:
+        _probe_copy_orders(client)
     try:
         mirrors = ci_get(client.portfolio(), "mirrors", default=[]) or []
         print(f"Copias activas en tu cartera {client.env}: {len(mirrors)}")
     except EtoroError as exc:
         print(f"No pude leer tus copias: {exc}")
     print("Pégale esta salida a Claude: con ella se arma el copiador automático.")
+    return 0
+
+
+def cmd_elegir_copia(args) -> int:
+    """Solo lectura: a quién copiaría y con cuánto, según los filtros de [copia]."""
+    from bot_trader.copier import fetch_candidates, parse_mirrors, plan_review, rejection
+
+    settings = _settings(args)
+    client = _client(settings)
+    p = settings.copy
+    candidates = fetch_candidates(client, p)
+    portfolio = client.portfolio()
+    mirrors = parse_mirrors(portfolio)
+    bot = build_bot(settings)
+    account = bot.broker.account({})
+    bot_invested = sum(pos.amount for pos in account.positions)
+    plan = plan_review(candidates, mirrors, account.equity, account.cash, p, bot_invested=bot_invested)
+    passing = [c for c in candidates if rejection(c, p) is None]
+    print(f"Ranking de eToro (periodo {p.period}): {len(candidates)} inversores revisados, "
+          f"{len(passing)} cumplen los filtros.")
+    print(f"Cuenta {client.env}: capital {account.equity:,.2f} USD, efectivo {account.cash:,.2f}, "
+          f"bot invertido {bot_invested:,.2f}, {len(mirrors)} copia(s) activa(s).")
+    print("\nLos mejores que cumplen (ordenados por rendimiento / caída × constancia):")
+    for c in sorted(passing, key=lambda c: c.score, reverse=True)[:10]:
+        print(f"  {c.score:5.2f}  {c.line()}")
+    reasons: dict[str, int] = {}
+    for c in candidates:
+        r = rejection(c, p)
+        if r:
+            key = r.split(" ")[0] if not r.startswith("solo") else " ".join(r.split(" ")[:1] + r.split(" ")[2:4])
+            reasons[key] = reasons.get(key, 0) + 1
+    if reasons:
+        print("Descartados por: " + ", ".join(f"{k} ({v})" for k, v in sorted(reasons.items(), key=lambda x: -x[1])))
+    print("\nPlan:")
+    for c, amount in plan.start:
+        print(f"  COPIAR   {c.username} con {amount:,.2f} USD (stop de copia {p.copy_stop * 100:.0f} %)")
+    for m, reason in plan.stop:
+        print(f"  DEJAR    {m.username}: {reason}")
+    for m in plan.keep:
+        print(f"  MANTENER {m.username} ({m.value:,.2f} USD, {m.pnl:+,.2f})")
+    for n in plan.notes:
+        print(f"  nota: {n}")
+    if not (plan.start or plan.stop):
+        print("  nada que cambiar")
+    print("\nNo se ejecutó nada (solo lectura).")
     return 0
 
 
@@ -406,7 +505,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("verificar-etoro").set_defaults(fn=cmd_verificar)
     p = sub.add_parser("explorar-copy")
     p.add_argument("--usuario", default="", help="usuario de eToro para probar las consultas (por defecto, el tuyo)")
+    p.add_argument("--orden", action="store_true", help="prueba también las rutas para iniciar una copia (con cuerpo vacío)")
     p.set_defaults(fn=cmd_explorar_copy)
+    sub.add_parser("elegir-copia").set_defaults(fn=cmd_elegir_copia)
     sub.add_parser("probar-telegram").set_defaults(fn=cmd_probar_telegram)
     p = sub.add_parser("buscar")
     p.add_argument("texto")
