@@ -250,6 +250,13 @@ class Mirror:
     invested: float
     value: float
     stop_amount: float | None = None
+    available: float = 0.0  # efectivo dentro de la copia que aún no está en operaciones
+    in_positions: float = 0.0
+    n_positions: int = 0
+    stop_pct: float | None = None
+    copy_existing: bool | None = None
+    paused: bool = False
+    started: str = ""
 
     @property
     def pnl(self) -> float:
@@ -278,6 +285,13 @@ def parse_mirrors(portfolio: dict) -> list[Mirror]:
             invested=invested,
             value=value,
             stop_amount=ci_get(m, "stopLossAmount", default=None),
+            available=available,
+            in_positions=in_positions,
+            n_positions=len(positions),
+            stop_pct=ci_get(m, "stopLossPercentage", default=None),
+            copy_existing=ci_get(m, "copyExistingPositions", default=None),
+            paused=bool(ci_get(m, "isPaused", default=False)),
+            started=str(ci_get(m, "startedCopyDate", default="") or "")[:16],
         ))
     return out
 
@@ -482,3 +496,40 @@ class CopyManager:
                 out.append(f"  verificación: {name} ya aparece en tus copias"
                            + (f", stop de copia {stop} %" if stop is not None else ""))
         return out
+
+
+def copies_text(portfolio: dict, credit: float | None = None) -> str:
+    """Cómo está repartido el dinero en cada copia: invertido en operaciones vs. esperando."""
+    mirrors = parse_mirrors(portfolio)
+    if credit is None:
+        credit = _num(ci_get(portfolio, "credit"))
+    pending = [m for m in ci_get(portfolio, "mirrors", default=[]) or []
+               if ci_get(m, "pendingForClosure", default=False)]
+    if not mirrors:
+        return f"Sin copias activas. Efectivo libre en la cuenta: {credit:,.2f} USD." + (
+            f" ({len(pending)} copia(s) cerrándose)" if pending else "")
+    lines = ["Copias:"]
+    tot_val = tot_av = tot_pos = 0.0
+    for m in mirrors:
+        share = m.in_positions / m.value * 100 if m.value else 0.0
+        lines.append(
+            f"• {m.username}: {m.value:,.2f} USD ({m.pnl:+,.2f}) — {m.n_positions} operaciones con "
+            f"{m.in_positions:,.2f} ({share:.0f} % invertido), {m.available:,.2f} esperando"
+        )
+        extra = []
+        if m.stop_pct is not None:
+            extra.append(f"stop {m.stop_pct} %")
+        if m.copy_existing is not None:
+            extra.append("copió lo que ya tenía abierto" if m.copy_existing else "solo copia operaciones NUEVAS")
+        if m.paused:
+            extra.append("EN PAUSA")
+        if m.started:
+            extra.append(f"desde {m.started}")
+        if extra:
+            lines.append("   " + ", ".join(extra))
+        tot_val += m.value
+        tot_av += m.available
+        tot_pos += m.in_positions
+    lines.append(f"Total en copias: {tot_val:,.2f} USD; en operaciones {tot_pos:,.2f}, esperando {tot_av:,.2f}.")
+    lines.append(f"Efectivo libre fuera de las copias: {credit:,.2f} USD.")
+    return "\n".join(lines)

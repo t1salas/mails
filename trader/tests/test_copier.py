@@ -307,3 +307,19 @@ def test_rejects_investor_that_lost_in_the_period_despite_good_history():
     c = parse_candidate(item("fading", annualizedReturn=0.24, gain=-0.28), NOW)
     assert "perdió 28 %" in rejection(c, CopyParams())
     assert rejection(parse_candidate(item("ok", gain=0.04), NOW), CopyParams()) is None
+
+
+def test_copies_text_shows_invested_vs_waiting():
+    from bot_trader.copier import copies_text
+
+    portfolio = {"credit": 1500.0, "mirrors": [
+        {"mirrorID": 7, "parentUsername": "ana", "initialInvestment": 18000, "availableAmount": 12000,
+         "stopLossPercentage": 25.0, "copyExistingPositions": False, "startedCopyDate": "2026-12-01T20:40:00Z",
+         "positions": [{"amount": 6000, "unrealizedPnL": {"pnL": 120}}]},
+    ]}
+    text = copies_text(portfolio)
+    assert "ana: 18,120.00 USD (+120.00)" in text
+    assert "1 operaciones con 6,000.00 (33 % invertido), 12,000.00 esperando" in text
+    assert "solo copia operaciones NUEVAS" in text and "stop 25.0 %" in text
+    assert "Efectivo libre fuera de las copias: 1,500.00" in text
+    assert "Sin copias" in copies_text({"credit": 10.0, "mirrors": []})

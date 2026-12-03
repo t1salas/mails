@@ -48,6 +48,7 @@ CONFIRM_TTL = timedelta(minutes=2)
 # (comando, descripción): también es el menú que Telegram muestra al escribir "/"
 COMMANDS = [
     ("estado", "Capital, posiciones y frenos"),
+    ("copias", "A quién copia y cuánto está invertido en cada copia"),
     ("analisis", "Qué ve hoy en cada activo"),
     ("diario", "Últimas señales, órdenes y cierres"),
     ("pausar", "No abrir posiciones nuevas"),
@@ -204,6 +205,14 @@ class Remote:
 
     def cmd_estado(self, args: list[str]) -> str:
         return status_text(self._bot())
+
+    def cmd_copias(self, args: list[str]) -> str:
+        from bot_trader.copier import copies_text
+
+        bot = self._bot()
+        if bot.etoro is None:
+            return "Las copias necesitan una cuenta de eToro (demo o real)."
+        return copies_text(bot.etoro.portfolio())
 
     def cmd_diario(self, args: list[str]) -> str:
         return journal_text(self._bot(), 8)

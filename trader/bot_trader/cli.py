@@ -448,6 +448,20 @@ def cmd_elegir_copia(args) -> int:
     return 0
 
 
+def cmd_copias(args) -> int:
+    from bot_trader.copier import copies_text
+
+    client = _client(_settings(args))
+    portfolio = client.portfolio()
+    print(copies_text(portfolio))
+    mirrors = ci_get(portfolio, "mirrors", default=[]) or []
+    if mirrors and args.detalle:
+        m = mirrors[0]
+        print("\nCampos de una copia: " + ", ".join(
+            f"{k}={m[k]}" for k in sorted(m) if not isinstance(m[k], (list, dict))))
+    return 0
+
+
 def cmd_copiar(args) -> int:
     settings = _settings(args)
     if not args.si:
@@ -530,6 +544,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--orden", action="store_true", help="prueba también las rutas para iniciar una copia (con cuerpo vacío)")
     p.set_defaults(fn=cmd_explorar_copy)
     sub.add_parser("elegir-copia").set_defaults(fn=cmd_elegir_copia)
+    p = sub.add_parser("copias")
+    p.add_argument("--detalle", action="store_true")
+    p.set_defaults(fn=cmd_copias)
     p = sub.add_parser("copiar")
     p.add_argument("--si", action="store_true")
     p.set_defaults(fn=cmd_copiar)
