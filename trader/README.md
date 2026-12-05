@@ -288,6 +288,12 @@ curl -fsSL https://raw.githubusercontent.com/t1salas/mails/claude/blissful-lampo
 
 El agente puede repartir el capital entre los mejores inversores de eToro y vigilarlos solo.
 
+> **Importante:** la orden de copia de la API de eToro (`POST /api/v2/trading/copy`) no distingue
+> demo de real: probada desde la cuenta demo, eToro revisó el saldo de la cuenta **real**. Por eso
+> el bot solo ejecuta copias con `cuenta = "real"`; en demo, `elegir-copia` muestra a quién
+> copiaría pero no se ejecuta nada. Además, la cuenta solo puede copiar **Popular Investors**
+> (`subType` pi-… en el ranking); el bot descarta por 30 días a quien eToro no deje copiar.
+
 - **Cómo elige:** lee el ranking de eToro y deja solo a quien cumple todo: riesgo 3–5, sin meses
   de riesgo extremo, caída máxima ≤ 25 %, mayoría de meses en ganancia, poco apalancamiento alto,
   muchos copiadores y que opere él mismo. Entre esos, prefiere al que gana parejo con caídas

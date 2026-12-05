@@ -335,6 +335,97 @@ def _probe_copy_orders(client: EtoroClient) -> None:
             print(f"  GET {path} -> {type(exc).__name__}")
 
 
+# Variantes para dirigir la orden de copia a la cuenta demo, con el mínimo de eToro (200 USD).
+# Solo se corre si la cuenta real no tiene saldo: ahí la orden falla por fondos insuficientes y el
+# mensaje dice el saldo de la cuenta que eToro revisó. Si una variante llega a la demo, abre UNA copia
+# de 200 USD (dinero virtual) y la prueba se detiene.
+PROBE_AMOUNT = 200
+
+
+def _copy_account_variants(user: str):
+    base = {"Amount": PROBE_AMOUNT, "ParentUsername": user}
+    return [
+        ("sin cambios", COPY_PATH, None, {}),
+        ("IsDemo en el cuerpo", COPY_PATH, None, {"IsDemo": True}),
+        ("AccountType Demo", COPY_PATH, None, {"AccountType": "Demo"}),
+        ("Environment demo", COPY_PATH, None, {"Environment": "demo"}),
+        ("isDemo en la URL", COPY_PATH, {"isDemo": "true"}, {}),
+        ("accountType en la URL", COPY_PATH, {"accountType": "demo"}, {}),
+        ("ruta /copy/demo", COPY_PATH + "/demo", None, {}),
+        ("ruta /demo/copy", "/api/v2/trading/demo/copy", None, {}),
+        ("ruta execution/demo/copy", "/api/v2/trading/execution/demo/copy", None, {}),
+        ("ruta info/demo/copy", "/api/v2/trading/info/demo/copy", None, {}),
+    ], base
+
+
+def _copy_outcome(client: EtoroClient, body: dict, path: str = COPY_PATH):
+    ref = body["ReferenceID"]
+    client.request("POST", path, body=body, request_id=ref)
+    outcome = None
+    for _ in range(8):
+        time.sleep(3)
+        try:
+            return client.request("GET", f"{COPY_PATH}/{ref}")
+        except EtoroError as exc:
+            outcome = f"HTTP {exc.status}"
+    return outcome
+
+
+def _available_from_copy_order(client: EtoroClient, user: str) -> float | None:
+    import re
+    import uuid
+
+    try:
+        outcome = _copy_outcome(client, {"Amount": 1, "ParentUsername": user, "ReferenceID": uuid.uuid4().hex})
+    except EtoroError as exc:
+        print(f"  (con 1 USD: HTTP {exc.status}: {exc.message[:150]})")
+        return None
+    reason = str(ci_get(outcome, "failReason", default="") if isinstance(outcome, dict) else outcome)
+    print(f"  (con 1 USD: {reason[:200]})")
+    match = re.search(r"available amount\s*\[(-?[\d.,]+)\]", reason)
+    return float(match.group(1).replace(",", "")) if match else None
+
+
+def _probe_copy_account(client: EtoroClient, user: str) -> None:
+    import uuid
+
+    try:
+        real_credit = float(ci_get(client.request("GET", "/api/v1/trading/info/real/pnl"), "clientPortfolio",
+                                   default={}).get("credit", 0) or 0)
+    except Exception:
+        real_credit = None
+    print(f"\nSaldo disponible de tu cuenta real según eToro: "
+          f"{'no se pudo leer' if real_credit is None else f'{real_credit:,.2f} USD'}")
+    if real_credit is None:
+        # Se pregunta con 1 USD (no alcanza para nada): el rechazo de eToro dice el saldo que revisó.
+        real_credit = _available_from_copy_order(client, user)
+        print(f"Saldo que revisa la orden de copia sin cambios: "
+              f"{'no lo dijo' if real_credit is None else f'{real_credit:,.2f} USD'}")
+    if real_credit is None or real_credit >= PROBE_AMOUNT / 2:
+        print("Por seguridad no pruebo: la orden podría usar dinero real.")
+        return
+    variants, base = _copy_account_variants(user)
+    print(f"¿A qué cuenta va la orden de copia? ({PROBE_AMOUNT} USD a {user}; en la real no hay saldo)")
+    for label, path, params, extra in variants:
+        ref = uuid.uuid4().hex
+        body = {**base, **extra, "ReferenceID": ref}
+        if params:
+            from urllib.parse import urlencode
+
+            path = path + "?" + urlencode(params)
+        try:
+            outcome = _copy_outcome(client, body, path)
+        except EtoroError as exc:
+            print(f"  {label:<26} -> HTTP {exc.status}: {exc.message[:150]}")
+            continue
+        reason = ci_get(outcome, "failReason", default=None) if isinstance(outcome, dict) else None
+        ok = ci_get(outcome, "isSuccess", default=None) if isinstance(outcome, dict) else None
+        print(f"  {label:<26} -> isSuccess={ok} {str(reason or outcome)[:200]}")
+        if ok is True:
+            print(f"  >>> Esta variante funcionó: copia de {PROBE_AMOUNT} USD abierta. Revisa en la app en qué cuenta.")
+            break
+
+
 def cmd_explorar_copy(args) -> int:
     """Solo lectura: qué funciones de copy trading responden con tus llaves."""
     settings = _settings(args)
@@ -386,6 +477,8 @@ def cmd_explorar_copy(args) -> int:
             break
     if args.orden:
         _probe_copy_orders(client)
+    if args.cuenta:
+        _probe_copy_account(client, args.cuenta)
     try:
         mirrors = ci_get(client.portfolio(), "mirrors", default=[]) or []
         print(f"Copias activas en tu cartera {client.env}: {len(mirrors)}")
@@ -567,6 +660,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("explorar-copy")
     p.add_argument("--usuario", default="", help="usuario de eToro para probar las consultas (por defecto, el tuyo)")
     p.add_argument("--orden", action="store_true", help="prueba también las rutas para iniciar una copia (con cuerpo vacío)")
+    p.add_argument("--cuenta", default="", metavar="USUARIO",
+                   help="prueba a qué cuenta (demo o real) va la orden de copia, con monto 1 USD a ese Popular Investor")
     p.set_defaults(fn=cmd_explorar_copy)
     sub.add_parser("elegir-copia").set_defaults(fn=cmd_elegir_copia)
     p = sub.add_parser("copias")

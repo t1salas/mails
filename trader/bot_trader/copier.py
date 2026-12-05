@@ -358,6 +358,13 @@ def plan_review(
 # --- ejecución ---------------------------------------------------------------------------
 
 COPY_PATH = "/api/v2/trading/copy"  # POST inicia o edita una copia; GET /{ReferenceID} dice cómo terminó
+# OJO: esta ruta no distingue demo de real y, probada desde la cuenta demo, eToro revisó el saldo de
+# la cuenta REAL. Por eso el bot solo ejecuta copias con cuenta = "real" (y sus topes de dinero real).
+COPY_TARGETS_REAL_ACCOUNT = True
+DEMO_NOTICE_KEY = "copia:aviso_demo"
+DEMO_NOTICE = ("Copy trading en pausa: la orden de copia de la API de eToro opera sobre tu cuenta REAL, "
+               "no sobre la demo (eToro revisó el saldo de la cuenta real). Con cuenta demo el bot no "
+               "ejecuta copias; elegir-copia sigue mostrando a quién copiaría.")
 LAST_REVIEW_KEY = "copia:ultima_revision"
 
 
@@ -426,10 +433,18 @@ class CopyManager:
         # Cupos libres con efectivo disponible: se reintenta una vez al día, no cada ciclo.
         return mirrors < self.p.investors and free_cash >= self.p.min_amount and days >= 1
 
+    def can_execute(self) -> bool:
+        return not COPY_TARGETS_REAL_ACCOUNT or self.s.account == "real"
+
     def maybe_review(self) -> list[str]:
         """Revisa solo si toca. Devuelve líneas para el aviso (vacío = no hubo revisión)."""
         if not self.p.enabled:
             return []
+        if not self.can_execute():
+            if self.journal.get(DEMO_NOTICE_KEY):
+                return []
+            self.journal.set(DEMO_NOTICE_KEY, self.clock().isoformat())
+            return [DEMO_NOTICE]
         account = self.broker.account({})
         mirrors = parse_mirrors(self.client.portfolio())
         bot_invested = sum(pos.amount for pos in account.positions)
@@ -451,6 +466,8 @@ class CopyManager:
         return out
 
     def review(self, execute: bool) -> list[str]:
+        if execute and not self.can_execute():
+            return [DEMO_NOTICE]
         now = self.clock()
         all_candidates = fetch_candidates(self.client, self.p, now)
         blocked = self.blocked(now)

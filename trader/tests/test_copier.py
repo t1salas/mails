@@ -260,10 +260,10 @@ class CopyClient:
         return {"mirrors": self.mirrors}
 
 
-def manager(ranking, enabled=True, non_pi=(), **params):
+def manager(ranking, enabled=True, non_pi=(), account="real", **params):
     from bot_trader.copier import CopyManager
 
-    s = Settings()
+    s = Settings(account=account)
     s.copy.enabled = enabled
     for k, v in params.items():
         setattr(s.copy, k, v)
@@ -376,3 +376,15 @@ def test_blocked_investors_persist_in_real_journal_and_expire(tmp_path):
     j.set("otra:cosa", "x")
     m = CopyManager(Settings(), None, j, FakeBroker(), clock=lambda: NOW, sleep=lambda _: None)
     assert m.blocked(NOW) == {"ana": "no es PI"}  # el de hace 40 días se vuelve a intentar
+
+
+def test_demo_account_never_sends_copy_orders():
+    """La orden de copia de eToro va a la cuenta REAL aunque se use la demo: en demo no se ejecuta."""
+    ranking = [item(f"inv{i}") for i in range(5)]
+    m, client = manager(ranking, account="demo")
+    lines = m.maybe_review()
+    assert "cuenta REAL" in lines[0]
+    assert m.maybe_review() == []  # el aviso se manda una sola vez
+    assert "cuenta REAL" in m.review(execute=True)[0]
+    assert not [c for c in client.calls if c[0] == "POST"]
+    assert any("copiaría" in ln for ln in m.review(execute=False))  # ver el plan sí se puede
