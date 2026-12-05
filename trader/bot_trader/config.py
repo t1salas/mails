@@ -148,6 +148,8 @@ class CopyParams:
     min_amount: float = 200.0  # mínimo de eToro para iniciar una copia
     review_days: int = 30
     tolerance: float = 1.25  # al revisar, un inversor que ya copias aguanta filtros 25 % más laxos
+    max_attempts: int = 15  # órdenes de copia máximas por revisión (si eToro rechaza inversores)
+    poll_attempts: int = 10  # veces que se consulta el resultado de cada orden (cada 3 s)
     pages: int = 5  # páginas del ranking a revisar
     page_size: int = 100
 

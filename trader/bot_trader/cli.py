@@ -127,8 +127,9 @@ def cmd_correr(args) -> int:
             raise
         except Exception as exc:
             logging.exception("Falló la revisión de copias: %s", exc)
-            send_telegram(settings.telegram_token, settings.telegram_chat_id,
-                          f"Bot trader: falló la revisión de copias ({exc})")
+            if not (isinstance(exc, EtoroError) and exc.status >= 500):  # fallas pasajeras de eToro: se reintenta
+                send_telegram(settings.telegram_token, settings.telegram_chat_id,
+                              f"Bot trader: falló la revisión de copias ({exc})")
         if remote is not None:
             remote.serve(minutes * 60)  # entre ciclos atiende los comandos de Telegram
         else:
@@ -434,13 +435,19 @@ def cmd_elegir_copia(args) -> int:
         print("Datos crudos de los 3 con más copiadores:")
         for item in sorted(raw, key=lambda i: -float(ci_get(i, "copiers", default=0) or 0))[:3]:
             print("  " + ", ".join(f"{k}={ci_get(item, k)}" for k in ("userName",) + RAW_FIELDS))
+    for name in ("type", "subType", "aumTier"):
+        counts: dict[str, int] = {}
+        for item in raw:
+            key = str(ci_get(item, name, default="-"))
+            counts[key] = counts.get(key, 0) + 1
+        print(f"Valores de {name}: " + ", ".join(f"{k} ({v})" for k, v in sorted(counts.items(), key=lambda x: -x[1])[:8]))
     print("Cuántos pasan cada filtro por separado: " + ", ".join(
         f"{k} {v}" for k, v in filter_counts(candidates, p).items()))
     if candidates and all(c.years is None for c in candidates):
         print("(el ranking no dice desde cuándo invierte cada uno: el filtro de años no se aplica)")
     print("\nLos mejores que cumplen (rendimiento / caída × constancia):")
     for c in passing[:10]:
-        print(f"  {c.score:5.2f}  {c.line()}")
+        print(f"  {c.score:5.2f}  {c.line()}  [type={ci_get(c.raw, 'type')}, subType={ci_get(c.raw, 'subType')}]")
     print("\nPlan:")
     for line in _copy_manager(settings).review(execute=False)[1:]:
         print(line)

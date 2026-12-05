@@ -206,6 +206,9 @@ class FakeJournal:
     def set(self, key, value):
         self.data[key] = value
 
+    def items(self, prefix):
+        return sorted((k, v) for k, v in self.data.items() if k.startswith(prefix))
+
 
 class FakeAccount:
     def __init__(self, equity, cash, positions=()):
@@ -223,43 +226,52 @@ class FakeBroker:
 
 
 class CopyClient:
-    """eToro de mentira: ranking, cartera y la orden de copia."""
+    """eToro de mentira: ranking, cartera y la orden de copia. `non_pi` = usuarios que tu cuenta no
+    puede copiar (eToro responde isSuccess False con el código 972)."""
 
-    def __init__(self, ranking):
+    def __init__(self, ranking, non_pi=()):
         self.ranking = ranking
+        self.non_pi = set(non_pi)
         self.mirrors = []
         self.calls = []
+        self.outcomes = {}
 
     def request(self, method, path, params=None, body=None, request_id=None):
         self.calls.append((method, path, body, request_id))
         if path.endswith("/rankings"):
             return {"results": self.ranking if params["page"] == "1" else []}
         if method == "POST":
-            self.mirrors.append({"mirrorID": len(self.mirrors) + 1, "parentUsername": body.get("ParentUsername")
-                                 or next(i["userName"] for i in self.ranking if i["cid"] == body["ParentCID"]),
-                                 "stopLossPercentage": body["StopLossPercentage"], "positions": [],
-                                 "availableAmount": body["Amount"], "initialInvestment": body["Amount"]})
+            name = body["ParentUsername"]
+            if name in self.non_pi:
+                self.outcomes[body["ReferenceID"]] = {
+                    "isSuccess": False, "errorMessageCode": 972, "parentUsername": name,
+                    "failReason": "Mirror Register Validation Failure. ... blocked from copy non PIs users"}
+            else:
+                self.outcomes[body["ReferenceID"]] = {"isSuccess": True, "parentUsername": name}
+                self.mirrors.append({"mirrorID": len(self.mirrors) + 1, "parentUsername": name,
+                                     "stopLossPercentage": body["StopLossPercentage"], "positions": [],
+                                     "availableAmount": body["Amount"], "initialInvestment": body["Amount"]})
             return {"referenceId": body["ReferenceID"]}
         if method == "GET" and "/trading/copy/" in path:
-            return {"status": "Executed"}
+            return self.outcomes[path.rsplit("/", 1)[1]]
         raise AssertionError(path)
 
     def portfolio(self):
         return {"mirrors": self.mirrors}
 
 
-def manager(ranking, enabled=True, **params):
+def manager(ranking, enabled=True, non_pi=(), **params):
     from bot_trader.copier import CopyManager
 
     s = Settings()
     s.copy.enabled = enabled
     for k, v in params.items():
         setattr(s.copy, k, v)
-    client = CopyClient(ranking)
+    client = CopyClient(ranking, non_pi)
     return CopyManager(s, client, FakeJournal(), FakeBroker(), clock=lambda: NOW, sleep=lambda _: None), client
 
 
-def test_review_starts_copies_with_valid_body_and_verifies():
+def test_review_starts_copies_with_valid_body_and_confirms():
     ranking = [item(f"inv{i}", annualizedReturn=0.1 + i / 100) for i in range(6)]
     m, client = manager(ranking, investors=3)
     lines = m.review(execute=True)
@@ -269,12 +281,39 @@ def test_review_starts_copies_with_valid_body_and_verifies():
         assert path == "/api/v2/trading/copy"
         assert 0 < len(body["ReferenceID"]) <= 35 and rid == body["ReferenceID"]
         assert body["Amount"] == pytest.approx(80_000 / 3, abs=0.01)
-        assert body["StopLossPercentage"] == 25 and body["ParentCID"] > 0
+        assert body["StopLossPercentage"] == 25
+        # Siempre por nombre: el cid del ranking apuntaba a otra persona.
+        assert body["ParentUsername"].startswith("inv") and "ParentCID" not in body
     text = "\n".join(lines)
-    assert "COPIÉ a inv5" in text and "ya aparece en tus copias" in text
+    assert "COPIANDO a inv5" in text and "eToro lo confirmó" in text
     assert m.journal.get("copia:ultima_revision") == NOW.isoformat()
     # Ya hay 3 copias y se acaba de revisar: no toca otra revisión hasta dentro de 30 días.
     assert m.maybe_review() == []
+
+
+def test_rejected_copy_is_not_reported_as_done_and_next_investor_is_tried():
+    ranking = [item(f"inv{i}", annualizedReturn=0.1 + i / 100) for i in range(6)]
+    # inv5 e inv4 son los mejores, pero tu cuenta no puede copiarlos (no son Popular Investors).
+    m, client = manager(ranking, investors=2, non_pi={"inv5", "inv4"})
+    text = "\n".join(m.review(execute=True))
+    assert "COPIANDO a inv5" not in text and "eToro no deja copiar a inv5" in text
+    assert "COPIANDO a inv3" in text and "COPIANDO a inv2" in text
+    assert {mi["parentUsername"] for mi in client.mirrors} == {"inv3", "inv2"}
+    assert set(m.blocked(NOW)) == {"inv5", "inv4"}
+    # En la próxima revisión ya no se intenta con los rechazados.
+    client.mirrors.clear()
+    client.calls.clear()
+    m.review(execute=True)
+    tried = {c[2]["ParentUsername"] for c in client.calls if c[0] == "POST"}
+    assert not tried & {"inv5", "inv4"}
+
+
+def test_all_rejected_says_money_is_still_cash_and_stops_trying():
+    ranking = [item(f"inv{i}") for i in range(30)]
+    m, client = manager(ranking, investors=4, non_pi={f"inv{i}" for i in range(30)}, max_attempts=6)
+    text = "\n".join(m.review(execute=True))
+    assert len([c for c in client.calls if c[0] == "POST"]) == 6
+    assert "NO se pudo iniciar ninguna copia" in text and "me detengo" in text
 
 
 def test_review_is_skipped_when_disabled_and_dry_run_sends_nothing():
@@ -323,3 +362,17 @@ def test_copies_text_shows_invested_vs_waiting():
     assert "solo copia operaciones NUEVAS" in text and "stop 25.0 %" in text
     assert "Efectivo libre fuera de las copias: 1,500.00" in text
     assert "Sin copias" in copies_text({"credit": 10.0, "mirrors": []})
+
+
+def test_blocked_investors_persist_in_real_journal_and_expire(tmp_path):
+    from datetime import timedelta
+
+    from bot_trader.copier import CopyManager
+    from bot_trader.db import Journal
+
+    j = Journal(tmp_path / "j.db", "demo")
+    j.set("copia:no_copiable:ana", f"{NOW.isoformat()} no es PI")
+    j.set("copia:no_copiable:old", f"{(NOW - timedelta(days=40)).isoformat()} no es PI")
+    j.set("otra:cosa", "x")
+    m = CopyManager(Settings(), None, j, FakeBroker(), clock=lambda: NOW, sleep=lambda _: None)
+    assert m.blocked(NOW) == {"ana": "no es PI"}  # el de hace 40 días se vuelve a intentar

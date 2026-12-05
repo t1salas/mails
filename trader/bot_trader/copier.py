@@ -363,18 +363,34 @@ LAST_REVIEW_KEY = "copia:ultima_revision"
 
 def copy_body(c: Candidate, amount: float, p: CopyParams, reference: str) -> dict:
     """Cuerpo de la orden de copia. eToro valida Amount, ReferenceID (máx. 35 caracteres) y
-    ParentCID o ParentUsername."""
-    body = {
+    ParentCID o ParentUsername. Se usa SIEMPRE el nombre de usuario: el `cid` del ranking no es
+    el número de cliente que usa la orden de copia (apuntaba a otra persona)."""
+    return {
         "ReferenceID": reference,
         "Amount": round(amount, 2),
+        "ParentUsername": c.username,
         "StopLossPercentage": round(p.copy_stop * 100, 2),
         "CopyExistingPositions": True,  # entra también a lo que ya tiene abierto: el dinero se mueve ya
     }
-    if c.cid:
-        body["ParentCID"] = c.cid
-    else:
-        body["ParentUsername"] = c.username
-    return body
+
+
+# Rechazos que dependen del inversor elegido (no de tu cuenta): se prueba con el siguiente.
+INVESTOR_REJECTIONS = (972,)
+BLOCKED_PREFIX = "copia:no_copiable:"
+BLOCK_DAYS = 30
+
+
+def outcome_status(outcome) -> tuple[str, str]:
+    """('ok' | 'rechazada' | 'pendiente', detalle) a partir de la respuesta de eToro."""
+    if isinstance(outcome, dict):
+        ok = ci_get(outcome, "isSuccess", default=None)
+        if ok is True:
+            return "ok", ""
+        if ok is False:
+            code = ci_get(outcome, "errorMessageCode", default="")
+            reason = ci_get(outcome, "failReason", "errorMessage", default="") or ""
+            return "rechazada", f"código {code}: {reason}"
+    return "pendiente", _brief(outcome)
 
 
 def _brief(data, limit: int = 160) -> str:
@@ -422,40 +438,71 @@ class CopyManager:
             return []
         return self.review(execute=True)
 
+    def blocked(self, now: datetime) -> dict[str, str]:
+        """Inversores que eToro no te deja copiar (se reintentan pasados 30 días)."""
+        out = {}
+        for key, value in self.journal.items(BLOCKED_PREFIX):
+            when, _, reason = value.partition(" ")
+            try:
+                if (now - parse_datetime(when)).days < BLOCK_DAYS:
+                    out[key[len(BLOCKED_PREFIX):]] = reason
+            except ValueError:
+                continue
+        return out
+
     def review(self, execute: bool) -> list[str]:
         now = self.clock()
-        candidates = fetch_candidates(self.client, self.p, now)
+        all_candidates = fetch_candidates(self.client, self.p, now)
+        blocked = self.blocked(now)
+        candidates = [c for c in all_candidates if c.username.lower() not in blocked]
         mirrors = parse_mirrors(self.client.portfolio())
         account = self.broker.account({})
         bot_invested = sum(pos.amount for pos in account.positions)
         plan = plan_review(candidates, mirrors, account.equity, account.cash, self.p, bot_invested=bot_invested)
-        passing = sum(1 for c in candidates if rejection(c, self.p) is None)
-        lines = [f"Copy trading: revisé {len(candidates)} inversores del ranking, {passing} cumplen los filtros."]
+        passing = [c for c in candidates if rejection(c, self.p) is None]
+        lines = [f"Copy trading: revisé {len(all_candidates)} inversores del ranking, "
+                 f"{len(passing)} cumplen los filtros"
+                 + (f" ({len(blocked)} descartados porque eToro no te deja copiarlos)" if blocked else "") + "."]
         for m in plan.keep:
             lines.append(f"  mantengo a {m.username}: {m.value:,.2f} USD ({m.pnl:+,.2f})")
         for m, reason in plan.stop:
             # La API no deja ver aún cómo cerrar una copia: se avisa para hacerlo en la app.
             lines.append(f"  conviene DEJAR de copiar a {m.username} ({reason}): hazlo en la app de eToro")
-        started: list[str] = []
+        # Suplentes: los siguientes del ranking, por si eToro rechaza a alguno de los elegidos.
+        taken = {m.username.lower() for m in mirrors} | {c.username.lower() for c, _ in plan.start}
+        bench = [c for c in sorted(passing, key=lambda c: c.score, reverse=True) if c.username.lower() not in taken]
+        attempts = 0
+        started = 0
         for c, amount in plan.start:
             if self.broker.real_money:
                 amount = min(amount, self.s.risk.max_order_real)
             if not execute:
                 lines.append(f"  copiaría a {c.line()} con {amount:,.2f} USD")
                 continue
-            lines.append(self._start(c, amount))
-            started.append(c.username.lower())
+            while True:
+                attempts += 1
+                status, line = self._start(c, amount)
+                lines.append(line)
+                if status != "rechazada-inversor" or attempts >= self.p.max_attempts or not bench:
+                    break
+                c = bench.pop(0)  # eToro no deja copiar a ese: se prueba con el siguiente
+            if status == "ok":
+                started += 1
+            if status == "rechazada-cuenta" or attempts >= self.p.max_attempts:
+                lines.append("  me detengo aquí en esta revisión para no insistir con órdenes rechazadas")
+                break
         for n in plan.notes:
             lines.append(f"  nota: {n}")
         if execute:
             self.journal.set(LAST_REVIEW_KEY, now.isoformat())
-            if started:
-                lines.extend(self._verify(started))
+            if plan.start and started == 0:
+                lines.append("  NO se pudo iniciar ninguna copia: el dinero sigue como efectivo en tu cuenta.")
         if not (plan.start or plan.stop):
             lines.append("  sin cambios")
         return lines
 
-    def _start(self, c: Candidate, amount: float) -> str:
+    def _start(self, c: Candidate, amount: float) -> tuple[str, str]:
+        """Inicia una copia y espera la respuesta de eToro. Devuelve (estado, línea para el aviso)."""
         import uuid
 
         from bot_trader.etoro import EtoroError
@@ -465,37 +512,35 @@ class CopyManager:
         try:
             self.client.request("POST", COPY_PATH, body=body, request_id=reference)
         except EtoroError as exc:
-            return f"  NO pude copiar a {c.username}: HTTP {exc.status} {_brief(exc.message)}"
+            return "rechazada-cuenta", f"  NO pude copiar a {c.username}: HTTP {exc.status} {_brief(exc.message)}"
+        self.journal.set(f"copia:orden:{reference}", f"{self.clock().isoformat()[:16]} {c.username} {amount:.2f}")
         outcome = None
-        for _ in range(5):
-            self.sleep(2)
+        status, detail = "pendiente", ""
+        for _ in range(self.p.poll_attempts):
+            self.sleep(3)
             try:
                 outcome = self.client.request("GET", f"{COPY_PATH}/{reference}")
-                break
             except EtoroError as exc:
-                outcome = f"HTTP {exc.status}"
-        self.journal.set(f"copia:orden:{reference}", f"{self.clock().isoformat()[:16]} {c.username} {amount:.2f}")
-        return (f"  COPIÉ a {c.line()}\n    con {amount:,.2f} USD y stop de copia de "
-                f"{self.p.copy_stop * 100:.0f} %. Respuesta de eToro: {_brief(outcome)}")
+                outcome = f"HTTP {exc.status}"  # 404 = eToro aún no la procesa
+                continue
+            status, detail = outcome_status(outcome)
+            if status != "pendiente":
+                break
+        if status == "ok":
+            return "ok", (f"  COPIANDO a {c.line()}\n    con {amount:,.2f} USD y stop de copia de "
+                          f"{self.p.copy_stop * 100:.0f} % (eToro lo confirmó)")
+        if status == "rechazada":
+            code = ci_get(outcome, "errorMessageCode", default=None)
+            reason = str(ci_get(outcome, "failReason", default="") or "")
+            if code in INVESTOR_REJECTIONS or "non pi" in reason.lower():
+                self.journal.set(f"{BLOCKED_PREFIX}{c.username.lower()}",
+                                 f"{self.clock().isoformat()} {_brief(reason, 120)}")
+                return "rechazada-inversor", (f"  eToro no deja copiar a {c.username} "
+                                              f"(tu cuenta solo puede copiar Popular Investors): pruebo con otro")
+            return "rechazada-cuenta", f"  eToro RECHAZÓ copiar a {c.username}: {detail}"
+        return "pendiente", (f"  pedí copiar a {c.username} con {amount:,.2f} USD; eToro aún no confirma "
+                             f"(respuesta: {_brief(outcome)}). Lo verás en /copias")
 
-    def _verify(self, names: list[str]) -> list[str]:
-        self.sleep(3)
-        try:
-            raw = self.client.portfolio()
-        except Exception as exc:
-            return [f"  no pude verificar las copias: {type(exc).__name__}"]
-        found = {str(ci_get(m, "parentUsername", default="")).lower(): m
-                 for m in ci_get(raw, "mirrors", default=[]) or []}
-        out = []
-        for name in names:
-            m = found.get(name)
-            if m is None:
-                out.append(f"  verificación: {name} todavía no aparece en tus copias (puede tardar unos minutos)")
-            else:
-                stop = ci_get(m, "stopLossPercentage", default=None)
-                out.append(f"  verificación: {name} ya aparece en tus copias"
-                           + (f", stop de copia {stop} %" if stop is not None else ""))
-        return out
 
 
 def copies_text(portfolio: dict, credit: float | None = None) -> str:
