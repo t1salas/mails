@@ -455,10 +455,28 @@ def cmd_copias(args) -> int:
     portfolio = client.portfolio()
     print(copies_text(portfolio))
     mirrors = ci_get(portfolio, "mirrors", default=[]) or []
-    if mirrors and args.detalle:
+    if not args.detalle:
+        return 0
+    if mirrors:
         m = mirrors[0]
         print("\nCampos de una copia: " + ", ".join(
             f"{k}={m[k]}" for k in sorted(m) if not isinstance(m[k], (list, dict))))
+    from bot_trader.copier import COPY_PATH
+    from bot_trader.db import Journal
+
+    settings = _settings(args)
+    journal = Journal(settings.db_path, settings.account)
+    orders = journal.items("copia:orden:")
+    print(f"\nÓrdenes de copia que mandó el bot: {len(orders)}")
+    for key, value in orders[-12:]:
+        reference = key.split(":", 2)[2]
+        try:
+            outcome = client.request("GET", f"{COPY_PATH}/{reference}")
+        except EtoroError as exc:
+            outcome = f"HTTP {exc.status}: {exc.message[:200]}"
+        print(f"  {value}\n    respuesta de eToro: {str(outcome)[:400]}")
+    print(f"Última revisión de copias: {journal.get('copia:ultima_revision', 'nunca')}")
+    print(f"Copy trading activado en la configuración: {'sí' if settings.copy.enabled else 'NO'}")
     return 0
 
 

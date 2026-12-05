@@ -474,7 +474,7 @@ class CopyManager:
                 break
             except EtoroError as exc:
                 outcome = f"HTTP {exc.status}"
-        self.journal.set(f"copia:orden:{reference}", f"{c.username} {amount:.2f}")
+        self.journal.set(f"copia:orden:{reference}", f"{self.clock().isoformat()[:16]} {c.username} {amount:.2f}")
         return (f"  COPIÉ a {c.line()}\n    con {amount:,.2f} USD y stop de copia de "
                 f"{self.p.copy_stop * 100:.0f} %. Respuesta de eToro: {_brief(outcome)}")
 

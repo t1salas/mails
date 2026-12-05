@@ -56,10 +56,22 @@ def status_text(bot: Bot) -> str:
     guard = check_guards(equity, peak, day_start, bot.risk.paused, s.risk)
     out = [
         f"Cuenta {ACCOUNT_LABEL[s.account]} | modo {s.mode}",
-        f"Capital del bot {equity:,.2f} USD | efectivo {cash:,.2f} | máximo histórico {peak:,.2f}",
+        f"Capital del bot {equity:,.2f} USD | efectivo que el bot puede usar {cash:,.2f} | "
+        f"máximo histórico {peak:,.2f}",
     ]
     if s.account != "papel":
-        out.append(f"Capital total de la cuenta eToro {account.equity:,.2f} USD")
+        out.append(f"Capital total de la cuenta eToro {account.equity:,.2f} USD | "
+                   f"efectivo libre en la cuenta {account.cash:,.2f} USD")
+        if s.copy.enabled:
+            out.append(f"(copy trading activo: el bot usa {(1 - s.copy.share) * 100:.0f} % del capital; "
+                       "el efectivo de la cuenta es para las copias)")
+        if bot.etoro is not None:
+            try:
+                from bot_trader.copier import copies_text
+
+                out.append(copies_text(bot.etoro.portfolio(), credit=account.cash))
+            except Exception as exc:  # que un error al leer las copias no tape el resto del estado
+                out.append(f"No pude leer las copias: {type(exc).__name__}")
     out.append("Frenos: " + ("OK, puede abrir posiciones" if guard.can_open else guard.reason))
     if bot.risk.paused and bot.risk.pause_reason:
         out.append(f"Motivo de la pausa: {bot.risk.pause_reason}")

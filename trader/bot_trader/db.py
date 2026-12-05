@@ -149,6 +149,13 @@ class Journal:
         ).fetchone()
         return row["valor"] if row else default
 
+    def items(self, prefix: str) -> list[tuple[str, str]]:
+        rows = self.conn.execute(
+            "SELECT clave, valor FROM estado WHERE cuenta=? AND clave LIKE ? ORDER BY clave",
+            (self.account, prefix.replace("%", "") + "%"),
+        ).fetchall()
+        return [(r["clave"], r["valor"]) for r in rows]
+
     def set(self, key: str, value: str) -> None:
         with self.tx() as c:
             c.execute(
