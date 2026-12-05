@@ -378,13 +378,18 @@ def test_blocked_investors_persist_in_real_journal_and_expire(tmp_path):
     assert m.blocked(NOW) == {"ana": "no es PI"}  # el de hace 40 días se vuelve a intentar
 
 
-def test_demo_account_never_sends_copy_orders():
-    """La orden de copia de eToro va a la cuenta REAL aunque se use la demo: en demo no se ejecuta."""
-    ranking = [item(f"inv{i}") for i in range(5)]
-    m, client = manager(ranking, account="demo")
+def test_demo_account_never_sends_copy_orders_and_recommends_monthly():
+    """La orden de copia de eToro va a la cuenta REAL aunque se use la demo: en demo solo se recomienda."""
+    from datetime import timedelta
+
+    ranking = [item(f"inv{i}", annualizedReturn=0.1 + i / 100) for i in range(5)]
+    m, client = manager(ranking, account="demo", investors=2)
     lines = m.maybe_review()
-    assert "cuenta REAL" in lines[0]
-    assert m.maybe_review() == []  # el aviso se manda una sola vez
+    text = "\n".join(lines)
+    assert "solo copia en la cuenta real" in text
+    assert "copiaría a inv4" in text and "copiaría a inv3" in text and "Copy Stop Loss 25 %" in text
+    assert m.maybe_review() == []  # no repite la recomendación hasta el próximo periodo
+    m.clock = lambda: NOW + timedelta(days=31)
+    assert m.maybe_review()
     assert "cuenta REAL" in m.review(execute=True)[0]
     assert not [c for c in client.calls if c[0] == "POST"]
-    assert any("copiaría" in ln for ln in m.review(execute=False))  # ver el plan sí se puede

@@ -361,7 +361,7 @@ COPY_PATH = "/api/v2/trading/copy"  # POST inicia o edita una copia; GET /{Refer
 # OJO: esta ruta no distingue demo de real y, probada desde la cuenta demo, eToro revisó el saldo de
 # la cuenta REAL. Por eso el bot solo ejecuta copias con cuenta = "real" (y sus topes de dinero real).
 COPY_TARGETS_REAL_ACCOUNT = True
-DEMO_NOTICE_KEY = "copia:aviso_demo"
+DEMO_NOTICE_KEY = "copia:ultima_recomendacion"
 DEMO_NOTICE = ("Copy trading en pausa: la orden de copia de la API de eToro opera sobre tu cuenta REAL, "
                "no sobre la demo (eToro revisó el saldo de la cuenta real). Con cuenta demo el bot no "
                "ejecuta copias; elegir-copia sigue mostrando a quién copiaría.")
@@ -441,10 +441,7 @@ class CopyManager:
         if not self.p.enabled:
             return []
         if not self.can_execute():
-            if self.journal.get(DEMO_NOTICE_KEY):
-                return []
-            self.journal.set(DEMO_NOTICE_KEY, self.clock().isoformat())
-            return [DEMO_NOTICE]
+            return self._advise()
         account = self.broker.account({})
         mirrors = parse_mirrors(self.client.portfolio())
         bot_invested = sum(pos.amount for pos in account.positions)
@@ -452,6 +449,27 @@ class CopyManager:
         if not self.is_due(self.clock(), len(mirrors), account.cash - reserved):
             return []
         return self.review(execute=True)
+
+    def _advise(self) -> list[str]:
+        """Cuenta demo: la API no puede copiar ahí, así que el bot recomienda y tú copias en la app.
+        Se avisa la primera vez y luego una vez por periodo de revisión."""
+        now = self.clock()
+        raw = self.journal.get(DEMO_NOTICE_KEY)
+        if raw:
+            try:
+                if (now - parse_datetime(raw)).days < self.p.review_days:
+                    return []
+            except ValueError:
+                pass
+        lines = self.review(execute=False)
+        self.journal.set(DEMO_NOTICE_KEY, now.isoformat())
+        return [
+            "Copy trading (cuenta demo): la API de eToro solo copia en la cuenta real, así que en la demo "
+            "las copias las haces tú en la app. Mi recomendación de este mes:",
+            *lines,
+            f"En la app: busca a cada uno → Copiar → monto indicado → Copy Stop Loss {self.p.copy_stop * 100:.0f} % "
+            "→ marca copiar operaciones abiertas. Luego /copias te muestra cómo van.",
+        ]
 
     def blocked(self, now: datetime) -> dict[str, str]:
         """Inversores que eToro no te deja copiar (se reintentan pasados 30 días)."""
